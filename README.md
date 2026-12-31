@@ -1,8 +1,6 @@
-# 墨裁 InkCut 1.0
+# 墨裁 InkCut
 
-作者：**凉轲由** · [MIT 开源许可](LICENSE)
-
-墨裁是一款面向手工刻纸的 Windows 桌面工具。打开插画，比较六套黑白刻稿，找出会脱落的独立纸片，再导出到 Photoshop 精修或按实际尺寸打印。
+墨裁是一款 Windows 离线刻纸设计工具，用于从插画中提取剪纸初稿。你可以比较六套黑白方案，找出容易脱落的纸片，再把透明图层导入 Photoshop，手动修整断线和连接处。
 
 **黑色留纸，白色刻去。** 图像处理在本机完成，无需账号、联网或下载模型。
 
@@ -10,7 +8,7 @@
 
 ## 使用免安装版
 
-在本仓库的 **Releases** 中选择 `InkCut-1.0.0-Windows-x64.zip`。适用于 Windows 10 / 11 x64，无需另装 Python。
+从 [Releases](https://github.com/liangkeyou/InkCut/releases/latest) 下载文件名以 `Windows-x64.zip` 结尾的压缩包。适用于 Windows 10 / 11 x64，无需另装 Python。
 
 1. 右键 ZIP → **全部解压**，保留 `_internal` 文件夹与 `墨裁.exe` 在同一目录。
 2. 双击 `墨裁.exe`。首次启动会打开内置示例「月下折梅」，可以直接试用。
@@ -70,4 +68,4 @@ py -3.14 -m venv .venv
 
 ## 开源许可
 
-Copyright © 2026 凉轲由。墨裁采用 [MIT 许可证](LICENSE)，允许使用、修改、再分发和商用。分发本软件的副本或实质性部分时，请保留版权声明和许可声明。第三方组件遵循各自的许可证。
+[MIT](LICENSE)。第三方组件遵循各自的许可证。
