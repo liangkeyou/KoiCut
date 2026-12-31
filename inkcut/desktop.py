@@ -18,7 +18,7 @@ from .hybrid import zone_preview
 from .precision import SHEETS, enlarge_rgb, fitted_width, preview, target_size
 from .sample import sample
 from .storage import export_bundle, load_rgb, paper
-from . import __author__, __version__
+from . import __version__
 
 
 STYLE = """
@@ -152,7 +152,7 @@ class Studio(QMainWindow):
     def __init__(self):
         super().__init__()
         self.settings = QSettings("InkCutLocal", "Studio1")
-        self.setWindowTitle(f"墨裁  ·  InkCut  {__version__}  ·  作者：{__author__}")
+        self.setWindowTitle(f"墨裁  ·  InkCut  {__version__}")
         self.resize(1280, 840)
         self.setStyleSheet(STYLE)
         self.work = self.job = self.guide = None
