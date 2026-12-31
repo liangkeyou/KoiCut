@@ -1,0 +1,17 @@
+name: 功能建议 / Feature request
+description: 希望减少哪一步重复工作？ / What would improve your workflow?
+body:
+  - type: textarea
+    id: workflow
+    attributes:
+      label: 当前工作步骤 / Current workflow
+      description: 请描述在哪一步需要反复调整或手工操作。无需上传原图。
+    validations:
+      required: true
+  - type: textarea
+    id: desired
+    attributes:
+      label: 希望的结果 / Desired outcome
+      description: 希望 KoiCut 帮你完成什么？哪些细节想留给自己决定？
+    validations:
+      required: true

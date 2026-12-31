@@ -3,12 +3,59 @@ import unittest
 import cv2
 import numpy as np
 
-from koicut.continuity import recover
+from koicut.continuity import Trace, _tiled, recover
 from koicut.pipeline import prepare
 from koicut.structure import analyze
 
 
 class ContinuityTests(unittest.TestCase):
+    def test_suspected_breaks_are_read_only_and_require_two_pieces(self):
+        mask = np.zeros((80, 120), bool)
+        mask[10:13, 10:35] = mask[10:13, 40:62] = True
+        mask[28:46, 88] = mask[50:67, 88] = True
+        mask[40, 32] = mask[41, 33] = True
+        original = mask.copy()
+        points = analyze(mask, 120, 0)[1]["open_ends"]
+        np.testing.assert_array_equal(original, mask)
+        self.assertIn([32, 40, 33, 41], points)
+        self.assertIn([34, 10, 40, 10], points)
+        self.assertIn([88, 45, 88, 50], points)
+        mask[5:12, 15] = mask[5:12, 55] = mask[5, 15:56] = True
+        self.assertFalse(any(y == 10 for _, y, _, _ in analyze(mask, 120, 0)[1]["open_ends"]))
+
+    def test_white_strokes_rejected_for_split_or_erasure_in_any_variant(self):
+        main = np.zeros((28, 50), bool)
+        main[2:26, 2:39] = True
+        main[4:6, 44:46] = True
+        narrow = main.copy()
+        narrow[2:16, 20] = False
+        pending = np.zeros_like(main)
+        pending[16:27, 20] = True  # severs only the narrow variant
+        pending[4:6, 44:46] = True  # erases a whole piece
+        pending[7:13, 8] = True  # safe internal incision
+        variants = {"wide": main.copy(), "narrow": narrow.copy()}
+        trace = Trace(10)
+        cuts = trace.apply_cuts(np.zeros_like(main), pending, variants)
+        self.assertEqual(cuts.sum(), 6)
+        self.assertTrue(cuts[7:13, 8].all())
+        np.testing.assert_array_equal(trace.deferred, pending & ~cuts)
+        for source, mask in zip((main, narrow), variants.values()):
+            np.testing.assert_array_equal(mask, source & ~cuts)
+
+    def test_short_arc_and_overlap_across_tiles(self):
+        gray = np.full((152, 196), 250, np.uint8)
+        gray[66, 22:129] = 20
+        gray[66, 62:67] = 250
+        gray[[65, 64, 63, 64, 65], np.arange(62, 67)] = 236
+        ink = gray == 20
+        full = recover(ink, gray, 6)
+        self.assertTrue(full[63, 64])
+        self.assertFalse(full[gray == 250].any())
+        np.testing.assert_array_equal(_tiled(ink, gray, 6, None, 6, side=64), full)
+        gate = np.ones_like(ink)
+        gate[:, 64] = False
+        np.testing.assert_array_equal(_tiled(ink, gray, 6, gate, 6, side=64), ink)
+
     def test_cut_between_pieces_precedes_larger_cosmetic_change(self):
         mask = np.ones((60, 90), bool)
         mask[:, 40] = False

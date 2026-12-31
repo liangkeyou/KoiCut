@@ -1,0 +1,30 @@
+name: 问题反馈 / Bug report
+description: 提线、操作、结构检查或导出遇到问题 / Report a reproducible issue
+body:
+  - type: input
+    id: version
+    attributes:
+      label: KoiCut 版本与系统 / Version and OS
+      placeholder: 1.1.0 · Windows 11 x64 · 免安装版
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 可先试用内置「月下折梅」。请勿公开私人原图、完整路径或未获授权的作品。
+      placeholder: 打开内置示例 → 阴阳混刻 → 标准净化 → 原尺寸生成 → …
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期和实际结果 / Expected and actual results
+      description: 可粘贴报错信息，或描述断线、粘连、缺失区域等具体现象。
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: 图片和参数 / Image and settings
+      description: 文件格式、像素尺寸、提线模式、追线跨度、幅面及增强选项。可省略无关项。

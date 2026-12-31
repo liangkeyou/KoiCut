@@ -2,6 +2,7 @@
 
 import cv2
 import numpy as np
+from .progress import checkpoint
 
 
 def _regions(lines):
@@ -104,6 +105,7 @@ def designs(rgb: np.ndarray, lines: np.ndarray, bias=0, preset="classic") -> dic
         total = np.zeros(len(inside))
         step = max(1, 1000000 // lines.shape[1])
         for start in range(0, len(lines), step):
+            checkpoint()
             strip = slice(start, start + step)
             total += np.bincount(labels[strip].ravel(), weights=feature[strip].ravel(),
                                  minlength=len(inside))
@@ -140,6 +142,7 @@ def designs(rgb: np.ndarray, lines: np.ndarray, bias=0, preset="classic") -> dic
     result = {}
 
     def render(name, selected, light=highlight):
+        checkpoint()
         fill = (inside & selected)[labels]
         fill[light] = False
         fill |= lines

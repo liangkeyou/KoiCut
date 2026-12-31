@@ -5,6 +5,7 @@ import numpy as np
 from .denoise import clean
 from .intaglio import _descreen
 from .lines import extract, _repair
+from .progress import checkpoint
 
 
 def attention(rgb, point):
@@ -96,13 +97,16 @@ def mix(rgb, mode, detail, bias, repair, guide, stroke, denoise, preset, pitch, 
         ratio = min(1, 1800/max(h, w))
         thumb = cv2.resize(gray, (max(1, round(w*ratio)), max(1, round(h*ratio))),
                            interpolation=cv2.INTER_AREA)
-        protect = (_coherence(thumb, scale*ratio)*105).astype(np.uint8)
+        coherence = _coherence(thumb, scale*ratio)
+        # Protect even faint continuous boundaries but not repetitive texture.
+        protect = (np.sqrt(np.clip(coherence, 0, 1))*108).astype(np.uint8)
         strength = cv2.multiply(strength, 127-cv2.resize(protect, (w, h)), scale=1/127)
         coarse = cv2.GaussianBlur(gray, (0, 0), 3.5*scale)
         diff = cv2.subtract(coarse, gray, dtype=cv2.CV_16S)
         gray = cv2.add(gray, cv2.multiply(diff, strength, scale=1/127, dtype=cv2.CV_16S),
                        dtype=cv2.CV_8U)
         del coarse, diff
+    checkpoint(40, "分析主体与阴阳分区")
     span = max(9, round(min(h, w)/20) | 1)
     base = cv2.blur(gray, (span, span))
     regional = cv2.addWeighted(base, .65, cv2.blur(gray, (span*3, span*3)), .35, 0)
@@ -123,20 +127,25 @@ def mix(rgb, mode, detail, bias, repair, guide, stroke, denoise, preset, pitch, 
         edge_cut = cuts & ~dark & (regional < 160) & (cv2.subtract(gray, close) >= 12)
         ink &= ~dark & (gray < regional)
         cuts &= dark & (gray > regional)
-        ink = trace.apply(ink, original, allowed=(regional >= 90) & ~cuts & ~edge_cut,
-                          seam=edge_ink & ~cuts)
-        cuts = trace.apply(cuts, original, light=True, allowed=(regional < 160) & ~ink,
-                           seam=edge_cut & ~ink)
+        traced_ink = trace.apply(ink, original, allowed=(regional >= 90) & ~cuts & ~edge_cut,
+                                 seam=edge_ink & ~cuts)
+        traced_cuts = trace.apply(cuts, original, light=True, allowed=(regional < 160) & ~traced_ink,
+                                  seam=edge_cut & ~traced_ink)
     else:
         marks = clean(extract(guide, "scan", detail, repair), denoise)
-        marks = trace.apply(marks, guide)
         ink, cuts = marks & ~dark, marks & dark
+        traced = trace.apply(marks, guide)
+        traced_ink, traced_cuts = traced & ~dark, traced & dark
     if stroke:
         op = cv2.dilate if stroke > 0 else cv2.erode
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2*abs(stroke)+1,)*2)
-        a = op(ink.astype(np.uint8), kernel).astype(bool)
-        b = op(cuts.astype(np.uint8), kernel).astype(bool)
-        ink, cuts = a & (~b | ~dark), b & (~a | dark)
+        def adjust(black, white):
+            a = op(black.astype(np.uint8), kernel).astype(bool)
+            b = op(white.astype(np.uint8), kernel).astype(bool)
+            return a & (~b | ~dark), b & (~a | dark)
+        ink, cuts = adjust(ink, cuts)
+        if trace.limit:
+            traced_ink, traced_cuts = adjust(traced_ink, traced_cuts)
     # Shift the threshold along with illumination, never invert the whole
     # image. Dark-field and light-field strokes have explicit precedence.
     contrast = cv2.subtract(gray, regional, dtype=cv2.CV_16S)
@@ -145,11 +154,19 @@ def mix(rgb, mode, detail, bias, repair, guide, stroke, denoise, preset, pitch, 
     if preset == "studio":
         levels += [("精雕", 129, 2.6), ("强对比", 122, .15), ("自定义", 126+bias, 1.25)]
     variants = {}
-    for name, cutoff, gain in levels:
+    for k, (name, cutoff, gain) in enumerate(levels):
+        checkpoint(53+2*k, "混刻分区 · "+name)
         score = cv2.addWeighted(gray, 1, contrast, gain, 0, dtype=cv2.CV_16S)
         if name == "精雕":
             score = cv2.addWeighted(score, 1, relief, 4, 0)
         mask = score < cutoff + (bias if preset == "classic" else 0)
         mask = clean((mask | ink) & ~cuts, denoise, fill_only=True)
         variants[name] = (mask | ink) & ~cuts
+    if trace.limit:
+        # Freeze untraced fills first. Denoising after the trace could
+        # otherwise remove small pieces even when a cut was rejected.
+        cuts = trace.apply_cuts(cuts, traced_cuts & ~ink, variants)
+        ink |= traced_ink & ~cuts
+        for mask in variants.values():
+            mask |= ink
     return ink, cuts, zones, variants

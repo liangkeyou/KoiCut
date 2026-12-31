@@ -1,6 +1,7 @@
 """Bright incisions on dark retained paper."""
 import cv2
 import numpy as np
+from .progress import checkpoint
 
 from .denoise import clean, smooth
 from .lines import extract
@@ -96,13 +97,16 @@ def carve(rgb, mode, detail, bias, repair, guide, stroke, denoise, preset, pitch
     if guide is None:
         cuts &= ~shadow
     cuts = clean(cuts, denoise)
-    if trace is not None:
-        cuts = (trace.apply(cuts, rgb, light=True, allowed=~shadow) if guide is None
-                else trace.apply(cuts, guide))
+    traced = cuts
+    if trace is not None and trace.limit:
+        traced = (trace.apply(cuts, rgb, light=True, allowed=~shadow) if guide is None
+                  else trace.apply(cuts, guide))
     if stroke:
         side = 2*abs(stroke)+1
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (side, side))
         op = cv2.dilate if stroke > 0 else cv2.erode
+        if trace is not None and trace.limit:
+            traced = op(traced.astype(np.uint8), kernel).astype(bool)
         cuts = op(cuts.astype(np.uint8), kernel).astype(bool)
     # Compress broad illumination while maintaining true highlights.
     value = cv2.addWeighted(soft, .6, local, .9, 51, dtype=cv2.CV_16S)
@@ -115,8 +119,11 @@ def carve(rgb, mode, detail, bias, repair, guide, stroke, denoise, preset, pitch
         levels.extend([("精雕", 179, 2.4), ("强对比", 145, .45),
                        ("自定义", 156+bias, 1.3)])
     variants = {}
-    for name, cutoff, gain in levels:
+    for k, (name, cutoff, gain) in enumerate(levels):
+        checkpoint(53+2*k, "高光与阴刻 · "+name)
         score = cv2.addWeighted(value, 1, local, gain, 0, dtype=cv2.CV_16S)
         white = ((score > cutoff + (bias if preset == "classic" else 0)) & ~shadow) | cuts
         variants[name] = ~(clean(white, denoise, fill_only=True) | cuts)
+    if trace is not None and trace.limit:
+        cuts = trace.apply_cuts(cuts, traced, variants)
     return cuts, variants

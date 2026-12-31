@@ -2,6 +2,7 @@
 
 import cv2
 import numpy as np
+from .progress import checkpoint
 
 
 # Blur sigma, minimum seed contrast, noise multiplier, minimum component area.
@@ -35,6 +36,7 @@ def _ridge(gray, smooth):
     # Requiring contrast in the original too keeps blur from painting gaps.
     center = cv2.max(gray, smooth)
     for distance in (2, radius // 2, radius):
+        checkpoint()
         best = np.zeros_like(gray)
         for dy, dx in _AXES:
             step = round(distance * 0.7071) if dx and dy else distance
@@ -56,6 +58,7 @@ def _color_score(rgb, gray, score, sigma):
     green = cv2.extractChannel(rgb, 1)
     color = np.zeros_like(gray)
     for channel in (0, 2):
+        checkpoint()
         opponent = cv2.addWeighted(cv2.extractChannel(rgb, channel), .5, green, -.5, 128)
         lo, hi = cv2.minMaxLoc(opponent)[:2]
         if hi - lo < 12:
@@ -86,6 +89,7 @@ def _wide_ink(gray, smooth, scan):
                                 cv2.BORDER_REPLICATE)
     best = np.zeros_like(gray)
     for distance in (radius // 2, radius):
+        checkpoint()
         for dy, dx in _AXES:
             step = round(distance * .7071) if dx and dy else distance
             a = _shift(padded, gray.shape, radius, dy * step, dx * step)
@@ -102,6 +106,7 @@ def _repair(ink, support):
     evidence = np.pad(support, 3)
     result = ink.copy()
     for dy, dx in _AXES:
+        checkpoint()
         def at(n, source=padded):
             return _shift(source, ink.shape, 3, n * dy, n * dx)
 

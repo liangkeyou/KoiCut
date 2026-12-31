@@ -7,6 +7,7 @@ output/
 *.jpg
 *.jpeg
 *.webp
+*.gif
 *.tif*
 *.bmp
 *.psd
@@ -15,6 +16,9 @@ output/
 *.json
 *.log
 !docs/studio.png
+!docs/process.png
+!docs/geometry.png
+!docs/compare.gif
 .env
 .env.*
 .idea/

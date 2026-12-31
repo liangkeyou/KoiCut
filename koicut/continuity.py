@@ -1,6 +1,7 @@
 """Recover weak source strokes between two existing, aligned line fragments."""
 import cv2
 import numpy as np
+from .progress import checkpoint
 
 
 class Trace:
@@ -8,6 +9,7 @@ class Trace:
     def __init__(self, limit):
         self.limit = limit
         self.added = None
+        self.deferred = None
 
     def apply(self, lines, source, *, seam=None, **options):
         if not self.limit:
@@ -28,6 +30,46 @@ class Trace:
             self.added |= result & ~lines
         return result
 
+    def apply_cuts(self, cuts, proposals, variants):
+        """Only remove retained pixels if every version preserves its pieces.
+
+        Each four-connected group of removed paper must touch exactly one
+        surviving piece. Zero neighbours means erasure, two means a split.
+        Reject whole candidate strokes, not just their risky pixels: cutting
+        an arbitrary subset could leave an isolated fragment inside a stroke.
+        """
+        pending = proposals & ~cuts
+        if not pending.any():
+            return cuts
+        n, paths = cv2.connectedComponents(pending.astype(np.uint8), connectivity=8)
+        reject = np.zeros(n, bool)
+        h, w = cuts.shape
+        for mask in variants.values():
+            checkpoint()
+            removed = pending & mask
+            y, x = np.nonzero(removed)
+            if not y.size:
+                continue
+            count, groups = cv2.connectedComponents(removed.astype(np.uint8), connectivity=4)
+            ids = groups[y, x]
+            del groups, removed
+            _, kept = cv2.connectedComponents((mask & ~pending).astype(np.uint8), connectivity=4)
+            low = np.full(count, np.iinfo(np.int32).max, np.int32)
+            high = np.zeros(count, np.int32)
+            for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+                neighbours = kept[(y+dy).clip(0, h-1), (x+dx).clip(0, w-1)]
+                ok = neighbours > 0
+                np.minimum.at(low, ids[ok], neighbours[ok])
+                np.maximum.at(high, ids[ok], neighbours[ok])
+            del kept
+            reject[paths[y, x][(low != high)[ids]]] = True
+        if reject.any():
+            self.deferred = reject[paths]
+            pending &= ~self.deferred
+        for mask in variants.values():
+            mask[pending] = False
+        return cuts | pending
+
 
 def _reach(anchors, weak, kernel, length):
     """Distance in forward steps. A step may also move one pixel sideways."""
@@ -38,6 +80,7 @@ def _reach(anchors, weak, kernel, length):
     front = anchors & step(anchors & step(anchors))
     dist = np.full(anchors.shape, 255, np.uint8)
     for i in range(1, length+1):
+        checkpoint()
         front = step(front) & weak
         front[dist != 255] = 0
         if not cv2.countNonZero(front):
@@ -117,6 +160,33 @@ def recover(mask, gray, limit, *, light=False, allowed=None):
     if not limit or not mask.any():
         return mask
     raw = 255-gray if light else gray
+    noise = np.median(np.abs(cv2.Laplacian(raw, cv2.CV_16S)[::4, ::4]))
+    floor = max(6, min(28, round(float(noise)*.65)))
+    if mask.size <= 3_000_000:
+        return _recover_core(mask, raw, limit, allowed, floor)
+    # Keep the noise estimate global. The overlap covers anchor runs,
+    # directional growth, the screen detector and the final corner test.
+    return _tiled(mask, raw, limit, allowed, floor)
+
+
+def _tiled(mask, raw, limit, allowed, floor, side=1280):
+    h, w = raw.shape
+    out = mask.copy()
+    halo = limit+24
+    for top in range(0, h, side):
+        for left in range(0, w, side):
+            checkpoint()
+            y, x = max(0, top-halo), max(0, left-halo)
+            block = np.s_[y:top+side+halo, x:left+side+halo]
+            if not mask[block].any():
+                continue
+            gate = allowed[block] if allowed is not None else None
+            tile = _recover_core(mask[block], raw[block], limit, gate, floor)
+            out[top:top+side, left:left+side] = tile[top-y:top-y+side, left-x:left-x+side]
+    return out
+
+
+def _recover_core(mask, raw, limit, allowed, floor):
     # Alternating dots can look like many diagonals. Reject patches with
     # repeated reversals across both axes, not isolated antialiased corners.
     if min(raw.shape) > 2:
@@ -129,12 +199,35 @@ def recover(mask, gray, limit, *, light=False, allowed=None):
         # of one sign. A screen alternates the two signs repeatedly.
         pos = density(cv2.min(a, d), cv2.max(b, c))
         neg = density(cv2.min(b, c), cv2.max(a, d))
-        valid = np.pad((pos < 3) | (neg < 3), ((0, 1), (0, 1)), mode="edge")
+        # A shallow V can supply three samples of either sign. Do not
+        # reject that single turn unless reversals also repeat nearby.
+        valid = np.pad((pos < 3) | (neg < 3) | (pos+neg <= 6), ((0, 1), (0, 1)), mode="edge")
         del pos, neg
         allowed = valid if allowed is None else (allowed & valid)
-    noise = np.median(np.abs(cv2.Laplacian(raw, cv2.CV_16S)[::4, ::4]))
-    floor = max(6, min(28, round(float(noise)*.65)))
     extra = _between(mask, raw, limit, floor, allowed)
     extra |= _between(mask.T.copy(), raw.T.copy(), limit, floor, None if allowed is None else allowed.T).T
+    # Arcs can change slope sign at the apex. Follow a short, evidenced
+    # turn only when the two existing runs approach from opposite sides.
+    if limit >= 3:
+        for src, out, tone, gate in ((mask, extra, raw, allowed),
+                                     (mask.T, extra.T, raw.T, None if allowed is None else allowed.T)):
+            checkpoint()
+            if min(src.shape) < 7:
+                continue
+            middle = tone[2:-2]
+            weak = cv2.subtract(cv2.min(tone[:-4], tone[4:]), middle) >= floor
+            if gate is not None:
+                weak &= gate[2:-2]
+            anchors = src[2:-2].astype(np.uint8)
+            weak &= ~src[2:-2]
+            kernel = np.zeros((3, 3), np.uint8)
+            kernel[:, 0] = 1
+            span = min(6, limit)
+            a = _reach(anchors, weak.astype(np.uint8), kernel, span)
+            b = _reach(anchors, weak.astype(np.uint8), kernel[:, ::-1], span)
+            # Only very short paths with no existing line running alongside.
+            occupied = cv2.erode(cv2.dilate(anchors, np.ones((3, 1), np.uint8)),
+                                 np.ones((1, 3), np.uint8))
+            out[2:-2] |= (cv2.add(a, b) <= span+1) & (occupied == 0)
     extra |= _corners(mask | extra, raw, allowed)
     return mask | extra

@@ -2,6 +2,7 @@
 
 import cv2
 import numpy as np
+from .progress import checkpoint
 
 
 def _narrow_ridges(binary, limit):
@@ -12,6 +13,7 @@ def _narrow_ridges(binary, limit):
     distance = cv2.distanceTransform(padded, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
     narrow = np.zeros(binary.shape, dtype=bool)
     for field, result in ((distance, narrow), (distance.T, narrow.T)):
+        checkpoint()
         rows = field[2:-2]
         left, mid, right = rows[:, 1:-3], rows[:, 2:-2], rows[:, 3:-1]
         # Distances are measured to background pixel centers. A peak at
@@ -44,8 +46,76 @@ def _trace_points(restored, labels):
     points = []
     for i in order:
         left, top, width, height, area = map(int, stats[i])
-        points.append([left+width//2, top+height//2, area, bool(risk[i])])
+        mid = top + height//2
+        column = left + width//2
+        if groups[mid, column] != i:
+            column = left + int(np.argmax(groups[mid, left:left+width] == i))
+        points.append([column, mid, area, bool(risk[i])])
     return {"trace_points": points, "trace_between_pieces": int(risk.sum())}
+
+
+def _open_ends(labels, limit=300):
+    """Locate corner contacts and opposed thin tips on *different* pieces.
+
+    An intentional opening can look exactly like a break. Return coordinates
+    for inspection only. Prefer actual corner contacts; group nearby hits
+    between the same two pieces to avoid cycling through one thick stroke.
+    """
+    points, visited = [], set()
+
+    def add(field, y1, x1, y2, x2, transpose=False):
+        a, b = int(field[y1, x1]), int(field[y2, x2])
+        if transpose:
+            x1, y1, x2, y2 = y1, x1, y2, x2
+        key = min(a, b), max(a, b), (x1+x2)//24, (y1+y2)//24
+        if key not in visited:
+            visited.add(key)
+            points.append(list(map(int, (x1, y1, x2, y2))))
+        return len(points) >= limit
+
+    h, w = labels.shape
+    rows = max(1, 500_000//w)
+    for start in range(0, h-1, rows):
+        checkpoint()
+        block = labels[start:start+rows+1]
+        for left, right in ((0, 1), (1, 0)):
+            a = block[:-1, left:left+w-1]
+            b = block[1:, right:right+w-1]
+            y, x = np.nonzero((a != 0) & (b != 0) & (a != b))
+            for j, i in zip(y, x):
+                if add(labels, start+j, i+left, start+j+1, i+right):
+                    return points
+
+    for field, transpose in ((labels, False), (labels.T, True)):
+        h, w = field.shape
+        if h < 9 or w < 11:
+            continue
+        rows = max(1, 500_000//w)
+        for start in range(4, h-4, rows):
+            checkpoint()
+            block = field[start:min(h-4, start+rows)]
+            ink = block != 0
+            ends = np.flatnonzero(ink[:, :-1] & ~ink[:, 1:])
+            begins = np.flatnonzero(~ink[:, :-1] & ink[:, 1:])
+            if not len(ends) or not len(begins):
+                continue
+            pos = np.searchsorted(begins, ends)
+            ok = pos < len(begins)
+            y, x = np.divmod(ends[ok], w-1)
+            yy, xx = np.divmod(begins[pos[ok]], w-1)
+            xx += 1
+            ok = (y == yy) & (x >= 4) & (xx+4 < w) & (xx-x <= 25)
+            y, x, xx = y[ok]+start, x[ok], xx[ok]
+            first, second = field[y, x], field[y, xx]
+            ok = first != second
+            for step in range(1, 5):
+                ok &= (field[y, x-step] == first) & (field[y, xx+step] == second)
+            for off in (-4, 4):
+                ok &= (field[y+off, x-2] != first) & (field[y+off, xx+2] != second)
+            for j, i, end in zip(y[ok], x[ok], xx[ok]):
+                if add(field, j, i, j, end, transpose):
+                    return points
+    return points
 
 
 def analyze(mask, width_mm, threshold_mm, restored=None):
@@ -84,6 +154,7 @@ def analyze(mask, width_mm, threshold_mm, restored=None):
             ids = ids[np.argsort(-areas[ids])]
             indices = np.full(count, mask.size, np.int64)
             for start in range(0, mask.size, 1_000_000):
+                checkpoint()
                 chunk = labels.ravel()[start:start + 1_000_000]
                 np.minimum.at(indices, chunk, np.arange(start, start + chunk.size))
             for i in ids:
@@ -102,4 +173,5 @@ def analyze(mask, width_mm, threshold_mm, restored=None):
         "narrow_pixels": narrow_pixels,
         "mm_per_pixel": scale,
         "island_points": locations,
+        "open_ends": _open_ends(labels) if components > 1 else [],
     }

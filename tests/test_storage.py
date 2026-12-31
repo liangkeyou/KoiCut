@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
@@ -8,6 +9,17 @@ from koicut.storage import export_bundle, load_rgb, paper
 
 
 class PhotoshopRoundTrip(unittest.TestCase):
+    def test_file_preview_uses_oriented_dimensions(self):
+        with TemporaryDirectory() as root:
+            path = Path(root)/"portrait.jpg"
+            info = Image.Exif()
+            info[274] = 6
+            Image.new("RGB", (2800, 1400), "white").save(path, exif=info)
+            small, dimensions = load_rgb(path, thumbnail=1200)
+            self.assertEqual(dimensions, (1400, 2800))
+            self.assertEqual(small.shape, (1200, 600, 3))
+            self.assertEqual(load_rgb(path).shape, (2800, 1400, 3))
+
     def test_stack_and_reimport(self):
         mask = np.eye(32, dtype=bool)
         lines = np.tri(32, dtype=bool)
