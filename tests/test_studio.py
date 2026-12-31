@@ -9,9 +9,9 @@ from PIL import Image
 from PySide6.QtCore import QEventLoop, QSettings, QTimer
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
-from inkcut.desktop import Studio
-from inkcut.pipeline import prepare
-from inkcut.storage import export_bundle, load_rgb
+from koicut.desktop import Studio
+from koicut.pipeline import prepare
+from koicut.storage import export_bundle, load_rgb
 import numpy as np
 
 
@@ -35,7 +35,7 @@ class DesktopTests(unittest.TestCase):
     def test_six_schemes_to_ps_and_independent_recheck(self):
         with TemporaryDirectory() as folder, patch.object(QMessageBox, "warning") as self.warning:
             settings = QSettings(folder + "/test.ini", QSettings.Format.IniFormat)
-            with patch("inkcut.desktop.QSettings", return_value=settings):
+            with patch("koicut.desktop.QSettings", return_value=settings):
                 w = Studio()
             self.wait(w)
             self.assertEqual(len(w.work.masks), 6)
@@ -55,7 +55,7 @@ class DesktopTests(unittest.TestCase):
             with patch.object(QFileDialog, "getExistingDirectory", return_value=folder):
                 w.export()
                 self.wait(w)
-            target = next(Path(folder).glob("墨裁_*"))
+            target = next(Path(folder).glob("KoiCut_*"))
             data = json.loads((target / "检测记录.json").read_text(encoding="utf8"))
             self.assertEqual(data["width_mm"], 194)
             self.assertEqual(data["selected"], w.active)

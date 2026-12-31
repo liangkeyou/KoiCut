@@ -1,17 +1,17 @@
-# 剪纸线稿初步提取工具
+# 剪纸线稿初步提取工具——KoiCut
 
 在 Windows 上离线提取插画线稿，生成六套黑白剪纸初稿。你可以比较各套方案，找出容易脱落的纸片，再把透明图层导入 Photoshop，手动修整断线和连接处。
 
 **黑色留纸，白色刻去。** 图像处理在本机完成，无需账号、联网或下载模型。
 
-![墨裁工作台：内置「月下折梅」的纸色预览和六套方案](docs/studio.png)
+![KoiCut 工作台：内置「月下折梅」的纸色预览和六套方案](docs/studio.png)
 
 ## 使用免安装版
 
-从 [Releases](https://github.com/liangkeyou/InkCut/releases/latest) 下载文件名以 `Windows-x64.zip` 结尾的压缩包。适用于 Windows 10 / 11 x64，无需另装 Python。
+从 [Releases](https://github.com/liangkeyou/KoiCut/releases/latest) 下载文件名以 `Windows-x64.zip` 结尾的压缩包。适用于 Windows 10 / 11 x64，无需另装 Python。
 
-1. 右键 ZIP → **全部解压**，保留 `_internal` 文件夹与 `墨裁.exe` 在同一目录。
-2. 双击 `墨裁.exe`。首次启动会打开内置示例「月下折梅」，可以直接试用。
+1. 右键 ZIP → **全部解压**，保留 `_internal` 文件夹与 `KoiCut.exe` 在同一目录。
+2. 双击 `KoiCut.exe`。首次启动会打开内置示例「月下折梅」，可以直接试用。
 3. 点击 **打开原图**，选择 PNG、JPEG、TIFF、WebP 或 BMP。输入上限为 4000 万像素。
 
 ## 从插画到刻稿
@@ -49,10 +49,10 @@
 ```powershell
 py -3.14 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m inkcut
+.\.venv\Scripts\python.exe -m koicut
 ```
 
-完成依赖安装后也可双击 `启动墨裁.cmd`。程序设置保存在当前 Windows 用户下，图片与导出文件由使用者自行管理。
+完成依赖安装后也可双击 `启动KoiCut.cmd`。程序设置保存在当前 Windows 用户下，图片与导出文件由使用者自行管理。
 
 ### 测试和构建
 

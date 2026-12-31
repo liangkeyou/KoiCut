@@ -2,8 +2,8 @@ import unittest
 
 import numpy as np
 
-from inkcut.denoise import clean
-from inkcut.pipeline import prepare
+from koicut.denoise import clean
+from koicut.pipeline import prepare
 
 
 class CleanupTests(unittest.TestCase):

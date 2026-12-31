@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 from PIL import Image
 
-from inkcut.storage import export_bundle, load_rgb, paper
+from koicut.storage import export_bundle, load_rgb, paper
 
 
 class PhotoshopRoundTrip(unittest.TestCase):

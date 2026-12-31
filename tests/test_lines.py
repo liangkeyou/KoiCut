@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from inkcut.lines import extract
+from koicut.lines import extract
 
 
 def rgb(gray):

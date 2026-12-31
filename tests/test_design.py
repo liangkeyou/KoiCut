@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from inkcut.design import designs
+from koicut.design import designs
 
 
 def box(lines, x, y, side):

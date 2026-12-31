@@ -3,9 +3,9 @@ import unittest
 import cv2
 import numpy as np
 
-from inkcut.continuity import recover
-from inkcut.pipeline import prepare
-from inkcut.structure import analyze
+from koicut.continuity import recover
+from koicut.pipeline import prepare
+from koicut.structure import analyze
 
 
 class ContinuityTests(unittest.TestCase):

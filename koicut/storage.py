@@ -39,7 +39,7 @@ def export_bundle(folder, lines, designs, selected, overlay, report, *, dpi_copy
         size = tuple(max(1, round(x * dpi_copy / dpi)) for x in mask.shape[::-1])
         if size[0]*size[1] > 160_000_000 or max(size) > 64000:
             raise ValueError("打印副本过大，请选择较低 DPI 或仅导出源像素。")
-    target = Path(mkdtemp(prefix=datetime.now().strftime("墨裁_%Y%m%d_%H%M%S_"), dir=folder))
+    target = Path(mkdtemp(prefix=datetime.now().strftime("KoiCut_%Y%m%d_%H%M%S_"), dir=folder))
 
     negative = report.get("negative", False)
 

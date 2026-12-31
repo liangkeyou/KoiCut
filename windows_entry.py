@@ -5,14 +5,14 @@ from pathlib import Path
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
-from inkcut.desktop import Studio
+from koicut.desktop import Studio
 
 
 def smoke_test():
     from tempfile import TemporaryDirectory
-    from inkcut.pipeline import prepare
-    from inkcut.sample import sample
-    from inkcut.storage import export_bundle, load_rgb
+    from koicut.pipeline import prepare
+    from koicut.sample import sample
+    from koicut.storage import export_bundle, load_rgb
     import numpy as np
 
     with TemporaryDirectory() as tmp:
@@ -32,7 +32,7 @@ def smoke_test():
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    app.setWindowIcon(QIcon(str(Path(__file__).with_name("InkCut.ico"))))
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("KoiCut.ico"))))
     if sys.argv[1:] == ["--self-test"]:
         smoke_test()
     else:

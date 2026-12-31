@@ -1,8 +1,8 @@
 import unittest
 import numpy as np
 
-from inkcut.pipeline import prepare
-from inkcut.storage import paper
+from koicut.pipeline import prepare
+from koicut.storage import paper
 
 
 class Workflow(unittest.TestCase):

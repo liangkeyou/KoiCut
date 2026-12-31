@@ -11,16 +11,16 @@ from urllib.request import urlopen
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from PIL import Image, ImageDraw
-from inkcut import __version__
+from koicut import __version__
 
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT/"output"/"build"
-NAME = f"InkCut-{__version__}-Windows-x64"
+NAME = f"KoiCut-{__version__}-Windows-x64"
 
 
 def icon():
-    path = BUILD/"InkCut.ico"
+    path = BUILD/"KoiCut.ico"
     im = Image.new("RGBA", (512, 512))
     pen = ImageDraw.Draw(im)
     pen.rounded_rectangle((16, 16, 496, 496), radius=104, fill="#a52d28")
@@ -75,12 +75,12 @@ def main():
     BUILD.mkdir(parents=True, exist_ok=True)
     ico = icon()
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir",
-                    "--windowed", "--noupx", "--log-level", "WARN", "--name", "墨裁",
+                    "--windowed", "--noupx", "--log-level", "WARN", "--name", "KoiCut",
                     "--icon", str(ico), "--add-data", f"{ico}{os.pathsep}.",
                     "--distpath", str(BUILD/"dist"), "--workpath", str(BUILD/"work"),
                     "--specpath", str(BUILD), "windows_entry.py"], check=True)
-    app = BUILD/"dist"/"墨裁"
-    # OpenCV bundles a separate plug-in for video playback; InkCut reads
+    app = BUILD/"dist"/"KoiCut"
+    # OpenCV bundles a separate plug-in for video playback; KoiCut reads
     # still images through Pillow and has no video inputs.
     for video in (app/"_internal").rglob("opencv_videoio_ffmpeg*.dll"):
         video.unlink()
@@ -101,13 +101,13 @@ def main():
                 if file.is_symlink() or set(rel.parts) & {"private", "output", ".git", ".venv"}:
                     raise ValueError(rel)
                 z.write(file, Path(NAME)/rel)
-    with TemporaryDirectory(prefix="墨裁 验证 ", dir=BUILD) as tmp:
+    with TemporaryDirectory(prefix="KoiCut 验证 ", dir=BUILD) as tmp:
         with ZipFile(archive) as z:
             z.extractall(tmp)
         env = {k:v for k,v in os.environ.items() if not k.startswith(("PYTHON", "QT_", "VIRTUAL_ENV"))}
         windows = os.environ["SystemRoot"]
         env["PATH"] = os.pathsep.join([str(Path(windows)/"System32"), windows])
-        subprocess.run([str(Path(tmp)/NAME/"墨裁.exe"), "--self-test"], cwd=tmp, env=env,
+        subprocess.run([str(Path(tmp)/NAME/"KoiCut.exe"), "--self-test"], cwd=tmp, env=env,
                        check=True, timeout=90)
     archive.replace(path)
     with path.open("rb") as f:

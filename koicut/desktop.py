@@ -151,8 +151,9 @@ class Studio(QMainWindow):
 
     def __init__(self):
         super().__init__()
+        # Keep the original settings location so upgrades retain user presets.
         self.settings = QSettings("InkCutLocal", "Studio1")
-        self.setWindowTitle(f"墨裁  ·  InkCut  {__version__}")
+        self.setWindowTitle(f"剪纸线稿初步提取工具——KoiCut  {__version__}")
         self.resize(1280, 840)
         self.setStyleSheet(STYLE)
         self.work = self.job = self.guide = None
@@ -167,8 +168,8 @@ class Studio(QMainWindow):
         root.setSpacing(12)
         top = QHBoxLayout()
         root.addLayout(top)
-        label(top, "墨裁", "title")
-        label(top, "  INKCUT  1.0    /    本地刻纸工作台").setWordWrap(False)
+        label(top, "KoiCut", "title")
+        label(top, f"  {__version__}    /    本地刻纸工作台").setWordWrap(False)
         top.addStretch()
         button(top, "打开原图", lambda: self.open_image(False))
         button(top, "检测 PS 成稿", lambda: self.open_image(True))
@@ -481,7 +482,7 @@ class Studio(QMainWindow):
         self.panel.setEnabled(True)
         if task.error:
             self.status.setText("处理失败：" + task.error)
-            QMessageBox.warning(self, "墨裁", task.error)
+            QMessageBox.warning(self, "KoiCut", task.error)
         else:
             self.callback(task.result)
         task.deleteLater()
@@ -802,7 +803,7 @@ class Studio(QMainWindow):
         def show(result):
             pixels, stats = result
             dialog = QDialog(self)
-            dialog.setWindowTitle("墨裁 · 几何复核")
+            dialog.setWindowTitle("KoiCut · 几何复核")
             layout = QVBoxLayout(dialog)
             label(layout, "左：原像素台阶　　　　　　　　右：矢量轮廓（8× 局部）", "header")
             image = QLabel()

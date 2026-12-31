@@ -6,7 +6,7 @@ from xml.etree import ElementTree
 import numpy as np
 from PIL import Image
 
-from inkcut.precision import enlarge_rgb, outline, target_size, topology, enhance
+from koicut.precision import enlarge_rgb, outline, target_size, topology, enhance
 
 
 class PrecisionTests(unittest.TestCase):

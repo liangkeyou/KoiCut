@@ -3,8 +3,8 @@ import unittest
 
 import numpy as np
 
-from inkcut.design import designs
-from inkcut.lines import extract
+from koicut.design import designs
+from koicut.lines import extract
 
 
 def canvas(h=160, w=200, paper=240):

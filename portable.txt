@@ -1,7 +1,7 @@
-墨裁 InkCut 1.0 · Windows 64 位免安装版
+剪纸线稿初步提取工具——KoiCut · Windows 64 位免安装版
 
 启动
-在 Windows 10 / 11 x64 上右键 ZIP → 全部解压，双击「墨裁.exe」。
+在 Windows 10 / 11 x64 上右键 ZIP → 全部解压，双击「KoiCut.exe」。
 请保留同级的 _internal 文件夹。无需安装 Python，无需登录或联网。
 
 第一次使用

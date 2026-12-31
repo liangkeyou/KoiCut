@@ -4,8 +4,8 @@ import unittest
 import numpy as np
 from PIL import Image
 
-from inkcut.pipeline import prepare
-from inkcut.storage import export_bundle, paper
+from koicut.pipeline import prepare
+from koicut.storage import export_bundle, paper
 
 
 class IntaglioTests(unittest.TestCase):

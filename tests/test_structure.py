@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from inkcut.structure import analyze
+from koicut.structure import analyze
 
 
 class StructureTests(unittest.TestCase):
