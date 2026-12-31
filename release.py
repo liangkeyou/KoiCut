@@ -85,8 +85,8 @@ def main():
     for video in (app/"_internal").rglob("opencv_videoio_ffmpeg*.dll"):
         video.unlink()
     notices(app/"licenses")
-    shutil.copyfile(ROOT/"LICENSE", app/"LICENSE")
-    shutil.copyfile(ROOT/"DESIGN.md", app/"DESIGN.md")
+    for doc in ("LICENSE", "DESIGN.md"):
+        shutil.copyfile(ROOT/doc, app/doc)
     (app/"使用说明.txt").write_text((ROOT/"portable.txt").read_text(encoding="utf8"),
                                     encoding="utf-8-sig")
     # Never archive a user's working tree, settings or output directory.
