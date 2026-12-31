@@ -1,4 +1,6 @@
 墨裁 InkCut 1.0 · Windows 64 位免安装版
+作者：凉轲由 · Copyright © 2026 凉轲由
+墨裁采用 MIT 开源许可证，全文见同目录 LICENSE 文件。
 
 启动
 在 Windows 10 / 11 x64 上右键 ZIP → 全部解压，双击「墨裁.exe」。
