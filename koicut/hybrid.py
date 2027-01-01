@@ -2,10 +2,11 @@
 import cv2
 import numpy as np
 
-from .denoise import clean
+from .denoise import clean, _coherence, paper_grain
 from .intaglio import _descreen
 from .lines import extract, _repair
 from .progress import checkpoint
+from .render import zone_preview as zone_preview  # Compatibility for existing callers.
 
 
 def attention(rgb, point):
@@ -32,14 +33,6 @@ def attention(rgb, point):
     return cv2.resize((priority*127).astype(np.uint8), (w, h))
 
 
-def zone_preview(rgb, zones):
-    """Orange = dark lines; blue = white incisions; vivid = higher priority."""
-    colors = np.array([[229, 127, 41], [31, 148, 212]], np.uint8)
-    palette = np.repeat(colors, 128, axis=0)
-    palette = (palette * (.38 + .62*(np.arange(256)%128)/127)[:, None]).astype(np.uint8)
-    return cv2.addWeighted(rgb, .38, palette[zones], .62, 0)
-
-
 def _ink(response, limit, denoise, repair):
     strong = response > limit
     weak = response > (limit//2)
@@ -50,17 +43,6 @@ def _ink(response, limit, denoise, repair):
     return clean(selected, denoise)
 
 
-def _coherence(gray, scale):
-    """Directional structure tensor: protect long contours, not stipple."""
-    x = cv2.Sobel(gray, cv2.CV_32F, 1, 0, scale=.125)
-    y = cv2.Sobel(gray, cv2.CV_32F, 0, 1, scale=.125)
-    size = max(7, round(19*scale) | 1)
-    xx = cv2.blur(x*x, (size, size))
-    xy = cv2.blur(x*y, (size, size))
-    yy = cv2.blur(y*y, (size, size))
-    return cv2.magnitude(xx-yy, 2*xy)/(xx+yy+12)
-
-
 def mix(rgb, mode, detail, bias, repair, guide, stroke, denoise, preset, pitch, background, point, trace):
     focus = attention(rgb, point)
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -68,6 +50,8 @@ def mix(rgb, mode, detail, bias, repair, guide, stroke, denoise, preset, pitch, 
         gray = cv2.blur(cv2.blur(gray, (2*pitch,)*2, anchor=(pitch-1,)*2), (2*pitch,)*2)
     original = gray
     lo, hi = np.percentile(gray[::3, ::3], [2, 98])
+    if denoise == 2 and guide is None and mode != "scan" and not pitch:
+        gray = paper_grain(gray)
     if denoise >= 2 and hi-lo < 115:
         gray = _descreen(gray)
     # Stretch genuinely dark exposures, preserving flat white/black canvases.
@@ -166,7 +150,5 @@ def mix(rgb, mode, detail, bias, repair, guide, stroke, denoise, preset, pitch, 
         # Freeze untraced fills first. Denoising after the trace could
         # otherwise remove small pieces even when a cut was rejected.
         cuts = trace.apply_cuts(cuts, traced_cuts & ~ink, variants)
-        ink |= traced_ink & ~cuts
-        for mask in variants.values():
-            mask |= ink
+        ink = trace.apply_ink(ink, traced_ink & ~cuts, variants)
     return ink, cuts, zones, variants

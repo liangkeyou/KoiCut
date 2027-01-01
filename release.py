@@ -12,11 +12,13 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from PIL import Image, ImageDraw
 from koicut import __version__
+from koicut.converters import bodies, face, subject
 
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT/"output"/"build"
 NAME = f"KoiCut-{__version__}-Windows-x64"
+MODELS = {"YuNet": face, "PPHumanSeg": subject, "NanoDet": bodies}
 
 
 def icon():
@@ -38,6 +40,10 @@ def icon():
 def notices(folder):
     folder.mkdir()
     shutil.copyfile(Path(sys.base_prefix)/"LICENSE.txt", folder/"Python.txt")
+    for model in MODELS:
+        for suffix in ("LICENSE.txt", "SOURCE.txt"):
+            name = f"{model}-{suffix}"
+            shutil.copyfile(ROOT/"koicut"/"models"/name, folder/name)
     for name in ("numpy", "pillow", "opencv-python-headless", "pyinstaller"):
         dist = distribution(name)
         for item in dist.files:
@@ -70,13 +76,25 @@ def notices(folder):
         f"https://code.qt.io/cgit/pyside/pyside-setup.git/tag/?h=v{qt}\n", encoding="utf8")
 
 
+def check_models(folder):
+    for module in MODELS.values():
+        path = folder/module.MODEL.name
+        if hashlib.sha256(path.read_bytes()).hexdigest() != module.MODEL_SHA256:
+            raise RuntimeError(f"模型校验失败：{path}")
+
+
 def main():
     os.chdir(ROOT)
+    check_models(ROOT/"koicut"/"models")
     BUILD.mkdir(parents=True, exist_ok=True)
     ico = icon()
+    model_args = []
+    for module in MODELS.values():
+        model_args.extend(["--add-data", f"{module.MODEL}{os.pathsep}koicut/models"])
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir",
                     "--windowed", "--noupx", "--log-level", "WARN", "--name", "KoiCut",
                     "--icon", str(ico), "--add-data", f"{ico}{os.pathsep}.",
+                    *model_args,
                     "--distpath", str(BUILD/"dist"), "--workpath", str(BUILD/"work"),
                     "--specpath", str(BUILD), "windows_entry.py"], check=True)
     app = BUILD/"dist"/"KoiCut"
@@ -104,6 +122,7 @@ def main():
     with TemporaryDirectory(prefix="KoiCut 验证 ", dir=BUILD) as tmp:
         with ZipFile(archive) as z:
             z.extractall(tmp)
+        check_models(Path(tmp)/NAME/"_internal"/"koicut"/"models")
         env = {k:v for k,v in os.environ.items() if not k.startswith(("PYTHON", "QT_", "VIRTUAL_ENV"))}
         windows = os.environ["SystemRoot"]
         env["PATH"] = os.pathsep.join([str(Path(windows)/"System32"), windows])

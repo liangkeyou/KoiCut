@@ -1,0 +1,17 @@
+NanoDet-Plus-m-1.5x 416, unmodified upstream ONNX file
+KoiCut uses the person category for distant group photographs.
+License: Apache-2.0. See NanoDet-LICENSE.txt for the upstream license.
+
+Repository: https://github.com/opencv/opencv_zoo
+Revision: 48b10fa505aeb51fbd127fc60a5c660040e823b7
+Upstream description and license:
+https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_nanodet
+https://raw.githubusercontent.com/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_nanodet/LICENSE
+
+File: object_detection_nanodet_2022nov.onnx
+Size: 3800954 bytes
+SHA-256: 4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186
+Git LFS pointer:
+https://raw.githubusercontent.com/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_nanodet/object_detection_nanodet_2022nov.onnx
+Binary:
+https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_nanodet/object_detection_nanodet_2022nov.onnx

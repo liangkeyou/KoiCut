@@ -1,0 +1,17 @@
+PP-HumanSeg foreground segmentation, unmodified upstream ONNX file
+Copyright (c) 2021 PaddlePaddle Authors. All Rights Reserved
+License: Apache-2.0. See PPHumanSeg-LICENSE.txt for the upstream notice.
+
+Repository: https://github.com/opencv/opencv_zoo
+Revision: 48b10fa505aeb51fbd127fc60a5c660040e823b7
+Upstream description and license:
+https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/human_segmentation_pphumanseg
+https://raw.githubusercontent.com/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/human_segmentation_pphumanseg/LICENSE
+
+File: human_segmentation_pphumanseg_2023mar.onnx
+Size: 6163938 bytes
+SHA-256: 552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24
+Git LFS pointer:
+https://raw.githubusercontent.com/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/human_segmentation_pphumanseg/human_segmentation_pphumanseg_2023mar.onnx
+Binary:
+https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/human_segmentation_pphumanseg/human_segmentation_pphumanseg_2023mar.onnx

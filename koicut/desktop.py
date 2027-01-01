@@ -1,12 +1,13 @@
 """Offline single-document studio. A worker serializes full-resolution processing."""
 import json
+from math import floor
 from pathlib import Path
 from tempfile import mkdtemp
 import cv2
 import numpy as np
 from PIL import Image
 
-from PySide6.QtCore import Qt, QThread, Signal, QSize, QSettings, QEvent
+from PySide6.QtCore import Qt, QThread, Signal, QSize, QSettings, QEvent, QSignalBlocker, QRectF
 from PySide6.QtGui import QImage, QPixmap, QIcon, QPainter, QColor, QShortcut, QTransform, QPen
 from PySide6.QtWidgets import (
     QWidget, QMainWindow, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
@@ -16,15 +17,17 @@ from PySide6.QtWidgets import (
     QApplication, QProgressBar, QLineEdit, QAbstractSpinBox,
 )
 
+from .converters import DEFAULT_CONVERTER, PHOTO_CATEGORIES, TECHNIQUES, get_converter
 from .pipeline import prepare
-from .hybrid import zone_preview
+from .render import paper, zone_preview
 from .precision import SHEETS, enlarge_rgb, fitted_width, preview, target_size
 from .sample import sample
-from .storage import export_bundle, load_rgb, paper
-from . import __version__
-from .compare import CompareDialog
+from .storage import export_bundle, load_rgb
+from . import __version__, regions
+from .compare import CompareDialog, TechniqueDialog
+from .trials import trial_inputs, prepare_trial, compare_techniques, scaled_regions, TrialReview
 from .progress import Cancelled, checkpoint, reporting
-from .revisions import History
+from .revisions import History, source_name
 
 
 STYLE = """
@@ -36,6 +39,8 @@ QPushButton,QComboBox,QSpinBox,QDoubleSpinBox {
     background:#ffffff; border:1px solid #d7dcd6;border-radius:5px;padding:7px 10px}
 QPushButton:hover {background:#f2ede4;border-color:#afbaa9}
 QPushButton:checked {background:#e2eee8;border-color:#2a6859;color:#205246}
+QPushButton#source {padding:7px 4px}
+QPushButton#source:checked {background:#20564d;border-color:#20564d;color:white;font-weight:bold}
 QPushButton#action {background:#20564d;color:white;border:none;padding:10px 15px}
 QPushButton#export {background:#a1392d;color:white;border:none;padding:10px 18px}
 QPushButton:disabled {color:#959e9b}
@@ -47,6 +52,9 @@ QTabBar::tab:selected {color:#20564d;border-bottom:2px solid #20564d;font-weight
 """
 FILTER = "图片 (*.png *.jpg *.jpeg *.tif *.tiff *.webp *.bmp)"
 _CURRENT_FOCUS = object()
+_SCAN_LABEL = "PS 铅笔线稿"
+_FACE_HINT = "未定位到脸部，请按住 Shift 点击脸部中心。"
+_SCENES = {"portrait": "人像", "people": "人物", "nature": "自然", "architecture": "建筑", "sky": "天空"}
 
 
 def pixmap(array):
@@ -57,8 +65,34 @@ def pixmap(array):
 
 class Canvas(QGraphicsView):
     pinpoint = Signal(float, float)
+    selected = Signal(object)
+
+    def enable_selection(self, enabled):
+        self.selecting = enabled
+        self.anchor = self.box = None
+        self.setDragMode(self.DragMode.NoDrag if enabled else self.DragMode.ScrollHandDrag)
+        if enabled:
+            self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+        self.viewport().update()
+
+    def _pixel(self, event):
+        pos = self.mapToScene(event.position().toPoint())
+        h, w = self.pixels.shape[:2]
+        return (min(max(floor(pos.x()), 0), w-1),
+                min(max(floor(pos.y()), 0), h-1))
+
+    def _stretch_box(self, event):
+        a, b = self.anchor
+        x, y = self._pixel(event)
+        self.box = min(a, x), min(b, y), max(a, x)+1, max(b, y)+1
+        self.viewport().update()
 
     def mousePressEvent(self, event):
+        if self.selecting and event.button() == Qt.MouseButton.LeftButton:
+            if self.sceneRect().contains(self.mapToScene(event.position().toPoint())):
+                self.anchor = self._pixel(event)
+                self._stretch_box(event)
+            return
         if (event.button() == Qt.MouseButton.LeftButton and
                 event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
             pos = self.mapToScene(event.position().toPoint())
@@ -67,12 +101,28 @@ class Canvas(QGraphicsView):
             return
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event):
+        if self.anchor is not None:
+            self._stretch_box(event)
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self.anchor is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._stretch_box(event)
+            self.anchor = None
+            self.selected.emit(self.box)
+            return
+        super().mouseReleaseEvent(event)
+
     def __init__(self):
         super().__init__()
         self.setScene(QGraphicsScene(self))
         self.item = self.scene().addPixmap(QPixmap())
         self.pixels = None
         self.target = None
+        self.selecting = False
+        self.anchor = self.box = None
         self.preview_size = None
         self.setDragMode(self.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(self.ViewportAnchor.AnchorUnderMouse)
@@ -96,6 +146,16 @@ class Canvas(QGraphicsView):
         self.viewport().update()
 
     def drawForeground(self, painter, rect):
+        if self.box is not None:
+            # Only a viewport overlay. Never add selection marks to the source or masks.
+            x, y, right, bottom = self.box
+            painter.save()
+            for color, width in (("#142b27", 4), ("#61ffcf", 2)):
+                pen = QPen(QColor(color), width)
+                pen.setCosmetic(True)
+                painter.setPen(pen)
+                painter.drawRect(QRectF(x, y, right-x, bottom-y))
+            painter.restore()
         if self.target is None:
             return
         x, y, *other = self.target
@@ -202,6 +262,10 @@ class Studio(QMainWindow):
         self.resize(1280, 840)
         self.setStyleSheet(STYLE)
         self.work = self.job = self.guide = None
+        self.converter = DEFAULT_CONVERTER
+        self._source_modes = {}
+        self._source_points = {}
+        self.trial_review = None
         self.native = None
         self.history = History()
         self.peek = None
@@ -227,8 +291,10 @@ class Studio(QMainWindow):
         body.setSpacing(18)
         root.addLayout(body, 1)
         stage = QVBoxLayout()
+        stage.setSpacing(10)
         body.addLayout(stage, 1)
         bar = QHBoxLayout()
+        bar.setSpacing(6)
         stage.addLayout(bar)
         self.view_buttons = QButtonGroup(self)
         for i, text in enumerate(("原图", "线稿", "阳刻", "纸色", "结构", "六稿总览")):
@@ -240,11 +306,11 @@ class Studio(QMainWindow):
         button(bar, "1:1", self.actual_pixels).setToolTip("一个源像素对应一个屏幕物理像素 · Ctrl+1")
         button(bar, "适应画布", lambda: self.canvas.fit())
         self.canvas = Canvas()
-        self.point = None
         self.canvas.pinpoint.connect(self.pinpoint)
         self.canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         stage.addWidget(self.canvas, 1)
         self.options = QGridLayout()
+        self.options.setSpacing(10)
         stage.addLayout(self.options)
         self.choices = QButtonGroup(self)
         tabs = self.tabs = QTabWidget()
@@ -278,6 +344,39 @@ class Studio(QMainWindow):
         side.setSpacing(11)
         self.name = label(side, self.filename, "header")
         self.name.setTextFormat(Qt.TextFormat.PlainText)
+        source_bar = QHBoxLayout()
+        source_bar.setSpacing(5)
+        side.addLayout(source_bar)
+        label(source_bar, "来源", "header").setWordWrap(False)
+        self.source_group = QButtonGroup(self)
+        self.source_buttons = {}
+        sources = QVBoxLayout()
+        source_bar.addLayout(sources, 1)
+        for group in ((DEFAULT_CONVERTER, "auto", "mixed"),
+                      ("portrait", "people"), ("nature", "architecture")):
+            row = QHBoxLayout()
+            row.setSpacing(5)
+            sources.addLayout(row)
+            for key in group:
+                title = PHOTO_CATEGORIES.get(key, "插画")
+                choice = button(row, title, lambda k=key: self.set_converter(k), "source")
+                row.setStretch(row.count()-1, len(title)+2)
+                choice.setCheckable(True)
+                self.source_group.addButton(choice)
+                self.source_buttons[key] = choice
+                choice.setChecked(key == self.converter)
+        self.source_buttons["auto"].setToolTip("原尺寸生成时识别照片内容，自动采用推荐的单项或混合算法。")
+        self.source_buttons["mixed"].setToolTip("同一张照片中的人物、自然和建筑分别处理，再合成六套刻稿。")
+        self.source_buttons["portrait"].setToolTip(
+            "适合单人近照，淡化主角两侧的其他人脸。照片仅在本机处理。")
+        self.source_buttons["people"].setToolTip(
+            "适合全身照、双人照和合影。分别调整每张脸，保留动作与服装轮廓。")
+        self.source_buttons["nature"].setToolTip(
+            "适合山水、林地、海岸等实景。保留长轮廓，简化树叶、碎石和水纹。")
+        self.source_buttons["architecture"].setToolTip(
+            "适合古建筑、楼群、街巷和室内。优先保留建筑直线、屋檐和门窗轮廓。")
+        self.scene_info = label(side, "")
+        self.init_region_tools(side)
         button(side, "先预览大图再打开…", self.preview_file).setToolTip("Ctrl+Shift+O · 缩略试算后决定是否原尺寸生成")
         self.denoise = QComboBox()
         self.denoise.addItems(["关闭净化", "轻度 · 保留细节", "标准 · 去碎点和针孔", "强力 · 过滤密集纹理"])
@@ -290,12 +389,16 @@ class Studio(QMainWindow):
         creation.setContentsMargins(0,0,0,0)
         label(creation, "01   线稿与留黑", "header")
         self.polarity = QComboBox()
-        for title, key in (("自动判断 · 暗图优先阴刻", "auto"),
+        for title, key in (("自动判断 · 明暗与密纹", "auto"),
                            ("阴阳混刻 · 主体优先", "hybrid"),
                            ("阳刻 · 留黑线", "positive"), ("阴刻 · 刻白线", "negative")):
             self.polarity.addItem(title, key)
         self.polarity.setCurrentIndex(max(0, self.polarity.findData(self.settings.value("polarity", "auto"))))
         creation.addWidget(self.polarity)
+        self.compare_modes = button(creation, "并排试算 · 阳刻 / 阴刻 / 混刻", self.try_techniques)
+        self.compare_modes.setToolTip("试算三种刻法，同步放大、切稿，选定后按原尺寸生成。")
+        self.review_button = button(creation, "对照试算与原尺寸", self.review_trial)
+        self.review_button.hide()
         self.technique = label(creation, "")
         self.mix_box = QWidget()
         creation.addWidget(self.mix_box)
@@ -308,17 +411,16 @@ class Studio(QMainWindow):
         self.background.setValue(self.settings.value("background", 55, int))
         mix.addWidget(self.background)
         self.focus_label = label(mix, "自动主体 · Shift + 左键指定中心")
-        button(mix, "恢复自动主体", lambda: self.pinpoint(None, None))
+        self.reset_focus = button(mix, "恢复自动主体", lambda: self.pinpoint(None, None))
         zones = button(mix, "查看分区 · 橙阳刻 / 蓝阴刻", lambda: self.view(8))
         zones.setCheckable(True)
         zones.setEnabled(False)
         self.view_buttons.addButton(zones, 8)
-        self.mix_box.setVisible(self.polarity.currentData() == "hybrid")
-        self.polarity.currentIndexChanged.connect(
-            lambda: self.mix_box.setVisible(self.polarity.currentData() == "hybrid"))
+        self.update_mix_box()
+        self.polarity.currentIndexChanged.connect(self.update_mix_box)
         self.mode = QComboBox()
         for text, key in [("均衡提线", "balanced"), ("精细提线", "fine"),
-                          ("简化降噪", "clean"), ("PS 铅笔线稿", "scan")]:
+                          ("简化降噪", "clean"), (_SCAN_LABEL, "scan")]:
             self.mode.addItem(text, key)
         self.mode.setCurrentIndex(max(0, self.mode.findData(self.settings.value("mode", "balanced"))))
         creation.addWidget(self.mode)
@@ -340,7 +442,7 @@ class Studio(QMainWindow):
         self.smart.setToolTip("优先加宽清晰、连续、稀疏的轮廓，保护细密纹样和间隙。不改附加 PS 线稿。")
         form.addRow("智能线宽", self.smart)
         self.detail.setToolTip("调高会提取更多浅笔迹，同时可能保留背景纹理。")
-        self.background.setToolTip("数值越高，混刻主体外的低对比纹理越少。Shift + 左键指定主体。")
+        self.background.setToolTip("数值越高，主体外的低对比纹理越少。Shift + 左键指定中心。")
         self.bias = QSpinBox()
         self.bias.setRange(-30, 30)
         self.bias.setValue(self.settings.value("bias", 0, int))
@@ -363,7 +465,8 @@ class Studio(QMainWindow):
         actions = QHBoxLayout(self.creation_actions)
         actions.setContentsMargins(9, 2, 9, 0)
         button(actions, "快速预览", self.quick_preview).setToolTip("最长边 1200 px，仅供选参，不替换当前成稿")
-        button(actions, "原尺寸生成", self.generate, "action").setToolTip("重新生成六套方案 · Ctrl+R")
+        self.generate_button = button(actions, "原尺寸生成", self.generate, "action")
+        self.generate_button.setToolTip("重新生成六套方案 · Ctrl+R")
         self.memory = label(creation, "")
         self.weight_button = button(creation, "查看智能线宽", lambda: self.view(10))
         self.weight_button.setCheckable(True)
@@ -423,7 +526,13 @@ class Studio(QMainWindow):
         self.stats = label(side, "", "header")
         self.locate = button(side, "定位下一片", self.next_island)
         self.breaks = button(side, "检查疑似断口", self.next_break)
-        self.breaks.setToolTip("查找不同留纸块间的角点接触、相向水平或竖直细线端头。也可能是有意留白。")
+        self.breaks.setToolTip("分区轮流定位不同留纸块间的角点接触与相向端头。也可能是有意留白。")
+        self.break_jump = QSpinBox()
+        self.break_jump.setPrefix("跳至第 ")
+        self.break_jump.setSuffix(" 处")
+        self.break_jump.setKeyboardTracking(False)
+        self.break_jump.valueChanged.connect(self.jump_break)
+        side.addWidget(self.break_jump)
         label(side, "红色  ·  主体外的独立纸片\n橙色  ·  主体上偏窄的中心线\n灰色  ·  最大连通部分")
         button(side, "线宽测量 / 连接建议 / 难度", self.geometry_tools, "action")
         side.addStretch()
@@ -547,6 +656,9 @@ class Studio(QMainWindow):
             return False
         if event.modifiers() or isinstance(obj, (QLineEdit, QAbstractSpinBox)):
             return False
+        if key == Qt.Key.Key_Escape and self.canvas.selecting:
+            self.region_select.setChecked(False)
+            return True
         if key == Qt.Key.Key_Tab:
             self.tabs.setVisible(self.tabs.isHidden())
             self.canvas.setFocus()
@@ -680,9 +792,10 @@ class Studio(QMainWindow):
         if inspect:
             self.threshold.setValue(params["threshold"])
             self.denoise.setCurrentIndex(params["denoise"])
-        else:
-            self.set_parameters(params)
-        self.generate(inspect=inspect, selected=entry.key, focus=params.get("point"))
+        elif not self.set_parameters(params):
+            return
+        self.generate(inspect=inspect, selected=entry.key, focus=params.get("point"),
+                      edits=params.get("regions", []))
 
     def preview_file(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择要快速预览的原图", "", FILTER)
@@ -691,40 +804,271 @@ class Studio(QMainWindow):
 
     def quick_preview(self, path=None):
         guide = None if path else self.guide
-        options = self.parameters()
+        edits = [] if path else self.edits()
+        options = self.parameters(guide=guide)
         options["point"] = None if path else self.point
         selected = "均衡" if path else ("自定义" if options["bias"] != self.work.params["bias"] else self.active)
 
         def process():
-            if path:
-                rgb, (w, h) = load_rgb(path, thumbnail=1200)
-            else:
-                rgb = self.work.rgb
-                h, w = rgb.shape[:2]
-            ratio = min(1., 1200/max(w, h))
-            size = rgb.shape[1::-1] if path else (max(1, round(w*ratio)), max(1, round(h*ratio)))
-            options["trace_limit"] = round(options["trace_limit"]*ratio)
-            options["stroke"] = round(options["stroke"]*ratio)
-            def shrink(a):
-                return cv2.resize(a, size, interpolation=cv2.INTER_AREA) if a.shape[1::-1] != size else a
-            work = prepare(shrink(rgb), guide=shrink(guide) if guide is not None else None,
-                           preset="studio", **options)
-            return work, w, h
+            rgb, (w, h), scaled = trial_inputs(path or self.work.rgb, guide, options)
+            entries = scaled_regions(edits, (h, w), rgb.shape)
+            return prepare_trial(rgb, scaled, entries), w, h
 
         def show(result):
             work, w, h = result
             self.status.setText("快速预览结束 · 原尺寸结果未替换")
             dialog = CompareDialog(self, work.rgb, work.masks, selected, preview=True)
-            dialog.setWindowTitle(f"KoiCut · 缩略试算 {work.rgb.shape[1]} × {work.rgb.shape[0]} px"
+            dialog.setWindowTitle(f"KoiCut · {source_name(work.params)} · {TECHNIQUES[work.params['technique']]}试算 "
+                                  f"{work.rgb.shape[1]} × {work.rgb.shape[0]} px"
                                   f"  /  原图 {w} × {h} · 原尺寸内存粗估 {w*h*48/2**20:.0f}–{w*h*135/2**20:.0f} MiB")
             if dialog.exec() == QDialog.DialogCode.Accepted:
-                self.generate(path, Path(path).name if path else None, selected=dialog.choice.currentText())
+                key = dialog.choice.currentText()
+                self.generate(path, Path(path).name if path else None, selected=key,
+                              preview=work.masks[key])
             dialog.deleteLater()
 
         self.run("生成快速预览…", process, show)
 
+    def try_techniques(self):
+        guide = self.guide
+        edits = self.edits()
+        options = dict(self.parameters(guide=guide), point=self.point)
+        key = "自定义" if options["bias"] != self.work.params["bias"] else self.active
+
+        def process():
+            rgb, _, scaled = trial_inputs(self.work.rgb, guide, options)
+            entries = scaled_regions(edits, self.work.rgb.shape, rgb.shape)
+            return rgb, compare_techniques(rgb, scaled, entries)
+
+        def show(result):
+            rgb, trials = result
+            dialog = TechniqueDialog(self, rgb, trials, key)
+            dialog.setWindowTitle(f"KoiCut · {source_name(options)} · 三种刻法试算")
+            self.status.setText("三种刻法试算完成 · 原尺寸结果未替换")
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                mode = dialog.technique
+                selected = dialog.choice.currentText()
+                self.polarity.setCurrentIndex(self.polarity.findData(mode))
+                self.generate(selected=selected, preview=trials[mode][selected])
+            dialog.deleteLater()
+
+        self.run("试算三种刻法…", process, show)
+
+    def review_trial(self):
+        review = self.trial_review
+        if review is None:
+            return
+        mask = self.work.masks[review.key]
+        dialog = CompareDialog(self, self.work.rgb, {review.key: mask}, review.key,
+                               reference=(review.reference(mask.shape), "试算稿"),
+                               review=review)
+        dialog.exec()
+        dialog.deleteLater()
+
+    @property
+    def point(self):
+        # A portrait face and a mixed illustration may use unrelated centres.
+        return self._source_points.get(self.converter)
+
+    def init_region_tools(self, side):
+        self.region_box = QWidget()
+        side.addWidget(self.region_box)
+        layout = QVBoxLayout(self.region_box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        self.region_select = QPushButton("框选重算")
+        self.region_select.setCheckable(True)
+        self.region_select.toggled.connect(self.toggle_selection)
+        row.addWidget(self.region_select, 1)
+        self.region_undo = button(row, "撤销上次", lambda: self.generate(edits=self.edits()[:-1]))
+        self.region_clear = button(row, "清空", lambda: self.generate(edits=[]))
+        self.region_clear.setToolTip("移除所有局部重算，按当前整图参数重新生成。")
+        self.region_panel = QWidget()
+        layout.addWidget(self.region_panel)
+        controls = QVBoxLayout(self.region_panel)
+        controls.setContentsMargins(0, 0, 0, 0)
+        self.region_info = label(controls, "")
+        options = QHBoxLayout()
+        controls.addLayout(options)
+        self.region_source = QComboBox()
+        for key in ("portrait", "people", "nature", "architecture"):
+            self.region_source.addItem(PHOTO_CATEGORIES[key], key)
+        options.addWidget(self.region_source, 1)
+        self.region_detail = QSpinBox()
+        self.region_detail.setRange(0, 100)
+        self.region_detail.setPrefix("细节  ")
+        options.addWidget(self.region_detail)
+        self.region_apply = button(controls, "只重算框内 · 六稿同步", self.apply_region, "action")
+        self.canvas.selected.connect(self.region_selected)
+        self.region_panel.hide()
+
+    def edits(self):
+        if self.work and self.converter in PHOTO_CATEGORIES:
+            return self.work.params.get("regions", [])
+        return []
+
+    def toggle_selection(self, enabled):
+        if enabled:
+            if self.last_view == 5:
+                self.view(2)
+            self.region_detail.setValue(self.detail.value())
+            self.region_info.setText("在图上拖框，按 Esc 退出。按住空格看原图。")
+            self.canvas.setFocus()
+        self.region_select.setText("退出框选" if enabled else "框选重算")
+        self.region_panel.setVisible(enabled)
+        self.region_apply.setEnabled(False)
+        self.canvas.enable_selection(enabled)
+
+    def region_selected(self, box):
+        x, y, right, bottom = box
+        self.region_info.setText(f"左上 ({x}, {y})  ·  {right-x} × {bottom-y} px")
+        self.region_apply.setEnabled(True)
+
+    def apply_region(self):
+        box = self.canvas.box
+        if self.save.isEnabled() and box and self.canvas.anchor is None and self.last_view != 5:
+            self.generate(edit=(box, self.region_source.currentData(), self.region_detail.value()))
+
+    def update_scene_info(self, active, info):
+        photo = self.converter in PHOTO_CATEGORIES
+        editing = active and photo
+        self.region_box.setVisible(editing)
+        if not editing:
+            self.region_select.setChecked(False)
+        entries = self.edits()
+        self.region_undo.setVisible(bool(entries))
+        self.region_clear.setVisible(bool(entries))
+        summary = []
+        if active and info.get("recommended"):
+            suggested = PHOTO_CATEGORIES[info["recommended"]]
+            applied = PHOTO_CATEGORIES[info["applied"]]
+            summary.append(f"推荐并采用 {applied}" if suggested == applied else
+                           f"推荐 {suggested}  ·  已用 {applied}")
+            shares = info.get("shares", {})
+            parts = [f"{name}\u00a0{shares[k]:.0%}" for k, name in _SCENES.items() if shares.get(k, 0) >= .005]
+            if parts:
+                summary.append("分区估计  " + "   ".join(parts[:3]))
+                if len(parts) > 3:
+                    summary.append("   ".join(parts[3:]))
+        elif not active and self.converter == "auto":
+            summary.append("生成时会识别照片内容，并采用推荐算法。")
+        elif not active and self.converter == "mixed":
+            summary.append("分区处理人物、自然和建筑，合成一张刻稿。")
+        if entries:
+            last = entries[-1]
+            summary.append(f"局部 {len(entries)} 次  ·  上次 {PHOTO_CATEGORIES[last['converter']]}  ·  细节 {last['detail']}")
+        self.scene_info.setToolTip("\n".join(
+            f"{i}　{PHOTO_CATEGORIES[e['converter']]} · 细节 {e['detail']} · {e['box']}"
+            for i, e in enumerate(entries, 1)))
+        self.scene_info.setVisible(bool(summary) and self.work is not None and self.work.lines is not None)
+        self.scene_info.setText("\n".join(summary))
+
+    def set_converter(self, key):
+        try:
+            get_converter(key)
+            if key not in self.source_buttons:
+                raise ValueError("此来源尚未开放。")
+            if key in PHOTO_CATEGORIES and self.guide is not None:
+                raise ValueError("照片不支持外部线稿。请先移除已附加的 PS 线稿。")
+        except ValueError as exc:
+            self.source_buttons.get(self.converter, self.source_buttons[DEFAULT_CONVERTER]).setChecked(True)
+            self.status.setText(str(exc))
+            return False
+        self.source_buttons[key].setChecked(True)
+        if key == self.converter:
+            return True
+        old_mode = self.mode.currentData()
+        self._source_modes[self.converter] = old_mode
+        self.converter = key
+        photo = key in PHOTO_CATEGORIES
+        self.generate_button.setText("识别并生成" if key == "auto" else "原尺寸生成")
+        # Keep the user's scan mode for illustration, but never submit it as a photo.
+        with QSignalBlocker(self.mode):
+            scan = self.mode.findData("scan")
+            if photo and scan >= 0:
+                self.mode.removeItem(scan)
+            elif not photo and scan < 0:
+                self.mode.addItem(_SCAN_LABEL, "scan")
+            target = self._source_modes.get(key, old_mode)
+            if photo and target == "scan":
+                target = "balanced"
+            self.mode.setCurrentIndex(max(0, self.mode.findData(target)))
+        self.guide_button.setDisabled(photo)
+        self.guide_button.setText(f"{PHOTO_CATEGORIES[key]}不支持 PS 线稿" if photo else "附加同尺寸 PS 线稿")
+        caption = "人像" if key == "portrait" else PHOTO_CATEGORIES.get(key, "明暗与密纹")
+        self.polarity.setItemText(self.polarity.findData("auto"),
+                                  "自动判断刻法" if key == "auto" else "自动判断 · " + caption)
+        self.trace_limit.setSpecialValueText("关闭照片追线" if photo else "仅原版短断点修补")
+        self.background.setToolTip(
+            {"auto": "根据照片自动选用推荐算法。调高可简化背景纹理。",
+             "mixed": "调高可减少复杂背景中的纹理，调低能保留更多环境细节。",
+             "portrait": "写实人像 · 减少主体外背景与衣料纹理。设为 0 可保留环境。",
+             "nature": "自然风景 · 数值越大，树叶、碎石与水纹越简洁。降低数值可保留更多纹理。",
+             "architecture": "建筑与城市 · 调高可减少墙面和路面的碎纹。窗格或瓦片太淡时可调低。",
+             "people": "全身与多人 · 减少人群周围的背景。手脚或道具缺失时请降低数值，设为 0 可保留环境。"}
+            .get(key, "数值越高，主体外的低对比纹理越少。Shift + 左键指定中心。"))
+        self.update_mix_box()
+        if self.work and self.work.lines is not None:
+            self.dirty()
+            self.status.setText(f"已切换至{self.source_buttons[key].text()}，请先试算或按 Ctrl+R 重新生成。")
+        return True
+
+    def update_mix_box(self):
+        photo = self.converter in PHOTO_CATEGORIES
+        mode = self.polarity.currentData()
+        active = bool(self.work and self.work.params.get("converter") == self.converter)
+        zones = active and self.work.zones is not None and self.work.params["polarity"] == mode
+        self.mix_box.setVisible(photo or mode == "hybrid" or zones)
+        self.view_buttons.button(8).setVisible(zones)
+        self.view_buttons.button(8).setEnabled(zones)
+        self.review_button.setVisible(active and self.trial_review is not None)
+        self.technique.setVisible(active)
+        self.reset_focus.setText("恢复自动定位" if photo else "恢复自动主体")
+        info = self.work.params.get("converter_info", {}) if active else {}
+        self.update_scene_info(active, info)
+        if self.converter in ("auto", "mixed"):
+            hint = "Shift + 左键指定重点。也可框选局部单独重算。"
+            if info.get("faces"):
+                hint = f"检测到 {info['faces']} 张脸。Shift + 左键指定重点。"
+            if self.point is not None:
+                hint = f"已指定横 {self.point[0]:.0%}、纵 {self.point[1]:.0%} 处。Shift + 左键改选。"
+        elif self.converter in ("nature", "architecture"):
+            self.reset_focus.setText("恢复全景处理")
+            examples = "屋檐、门窗或栏杆" if self.converter == "architecture" else "山峰、树枝或水岸"
+            hint = f"Shift + 左键加强一处细节，如{examples}。"
+            if self.point is not None:
+                hint = f"已加强横 {self.point[0]:.0%}、纵 {self.point[1]:.0%} 处。Shift + 左键改选。"
+        elif self.converter == "people":
+            count = info.get("faces")
+            hint = "全身与合影" if count is None else (
+                f"已定位 {count} 张脸" if count else "未定位到清晰人脸，按轮廓和明暗处理")
+            hint += " · Shift + 左键加强局部细节，保留其他人。"
+            if self.point is not None:
+                hint += f" 已加强横 {self.point[0]:.0%}、纵 {self.point[1]:.0%} 附近。"
+        elif photo:
+            focus = info.get("focus")
+            if focus == "picked":
+                hint = "已选择离点击位置最近的脸部。Shift + 左键可改选。"
+            elif self.point is not None:
+                x, y = self.point
+                hint = f"手动中心 · 横 {x:.0%}，纵 {y:.0%}。Shift + 左键可重新指定。"
+            elif focus == "fallback":
+                hint = _FACE_HINT
+            else:
+                caption = "已自动定位脸部" if focus == "auto" else "自动定位脸部"
+                hint = caption + " · Shift + 左键可指定脸部中心。"
+        else:
+            hint = ("自动主体 · Shift + 左键指定中心" if self.point is None else
+                    f"主体中心：横 {self.point[0]:.0%} · 纵 {self.point[1]:.0%}")
+        if (photo and active and self.work.params.get("background") and info.get("segmented") is False
+                and info.get("applied", self.converter) in ("portrait", "people")):
+            hint += " 背景分区不确定，已保留环境。"
+        self.focus_label.setText(hint)
+
     def pinpoint(self, x, y):
-        if not self.work or self.work.lines is None or self.polarity.currentData() != "hybrid":
+        if not self.work or self.work.lines is None or self.mix_box.isHidden():
             return
         if x is not None and self.last_view == 5:
             self.status.setText("请先切换到原图或单幅视图，再按 Shift + 左键指定主体。")
@@ -733,6 +1077,8 @@ class Studio(QMainWindow):
 
     def dirty(self):
         if self.work:
+            self.region_box.setEnabled(False)
+            self.region_select.setChecked(False)
             self.preview_button.setEnabled(False)
             self.save.setEnabled(False)
             self.status.setText("参数已改动：图宽和窄线请更新结构检测；提线、偏移或灰度请在创作页应用。")
@@ -746,22 +1092,31 @@ class Studio(QMainWindow):
         self.set_parameters(params)
 
     def set_parameters(self, params):
-        if params:
-            self.mode.setCurrentIndex(self.mode.findData(params["mode"]))
-            self.polarity.setCurrentIndex(self.polarity.findData(params.get("polarity", "auto")))
-            self.background.setValue(params.get("background", 55))
-            self.detail.setValue(params["detail"])
-            self.bias.setValue(params["bias"])
-            self.stroke.setValue(params.get("stroke", 0))
-            self.denoise.setCurrentIndex(params.get("denoise", 2))
-            self.repair.setChecked(params["repair"])
-            self.trace_limit.setValue(params.get("trace_limit", 10))
-            self.smart.setCurrentIndex(params.get("smart_width", 0))
+        if not params:
+            return False
+        if not self.set_converter(params.get("converter", DEFAULT_CONVERTER)):
+            return False
+        self.mode.setCurrentIndex(max(0, self.mode.findData(params["mode"])))
+        self.polarity.setCurrentIndex(self.polarity.findData(params.get("polarity", "auto")))
+        self.background.setValue(params.get("background", 55))
+        self.detail.setValue(params["detail"])
+        self.bias.setValue(params["bias"])
+        self.stroke.setValue(params.get("stroke", 0))
+        self.denoise.setCurrentIndex(params.get("denoise", 2))
+        self.repair.setChecked(params["repair"])
+        self.trace_limit.setValue(params.get("trace_limit", 10))
+        self.smart.setCurrentIndex(params.get("smart_width", 0))
+        return True
 
-    def parameters(self):
-        return dict(mode=self.mode.currentData(), detail=self.detail.value(), stroke=self.stroke.value(),
+    def parameters(self, *, inspect=False, guide=None):
+        """Snapshot controls on the GUI thread. Image-specific inputs stay out of presets."""
+        if inspect:
+            return dict(mode="inspect", threshold=self.threshold.value(), denoise=self.denoise.currentIndex())
+        return dict(converter=self.converter, mode=self.mode.currentData(),
+                    detail=self.detail.value(), stroke=self.stroke.value(),
                     denoise=self.denoise.currentIndex(), polarity=self.polarity.currentData(),
-                    background=self.background.value(), smart_width=self.smart.currentIndex(),
+                    background=self.background.value(),
+                    smart_width=self.smart.currentIndex() if guide is None else 0,
                     bias=self.bias.value(), repair=self.repair.isChecked(), trace_limit=self.trace_limit.value())
 
     def save_preset(self):
@@ -850,6 +1205,9 @@ class Studio(QMainWindow):
             self.generate(path, Path(path).name, inspect)
 
     def toggle_guide(self):
+        if self.converter in PHOTO_CATEGORIES:
+            self.status.setText("照片不支持外部线稿。请先切换至插画。")
+            return
         if self.guide is None:
             path, _ = QFileDialog.getOpenFileName(self, "选择已对齐的 PS 线稿", "", FILTER)
             if not path:
@@ -859,31 +1217,31 @@ class Studio(QMainWindow):
             self.generate(new_guide=False)
 
     def generate(self, source=None, name=None, inspect=False, new_guide=None, trial=None,
-                 selected=None, focus=_CURRENT_FOCUS):
+                 selected=None, focus=_CURRENT_FOCUS, preview=None, edits=None, edit=None):
         replacing = source is not None
+        current = self.work
+        if edits is None:
+            edits = [] if replacing or inspect else self.edits()
         if not replacing:
             source = self.work.rgb
             name = self.filename
         guide = None if replacing else self.guide
         if new_guide is not None:
             guide = new_guide or None
-        params = ("inspect" if inspect else self.mode.currentData(), self.detail.value(),
-                  self.bias.value(), self.repair.isChecked())
-        threshold = self.threshold.value()
-        stroke = self.stroke.value()
-        denoise = self.denoise.currentIndex()
-        polarity = self.polarity.currentData()
-        background = self.background.value()
-        trace_limit = self.trace_limit.value()
-        smart_width = self.smart.currentIndex() if guide is None and not inspect else 0
+        if not inspect and self.converter in PHOTO_CATEGORIES and guide is not None:
+            self.status.setText("照片不支持外部线稿。请先切换至插画。")
+            return
+        options = self.parameters(inspect=inspect, guide=guide)
         point = (None if replacing else self.point) if focus is _CURRENT_FOCUS else focus
+        if not inspect:
+            options.update(preset="studio", point=point)
         dims = self.width_mm.value(), self.limit.value()
         active = "原稿" if inspect else "均衡"
         if not replacing:
             active = self.active
             if inspect:
-                active = "净化稿" if denoise else "原稿"
-            if not inspect and self.work.params.get("bias") != params[2]:
+                active = "净化稿" if options["denoise"] else "原稿"
+            elif self.work.params.get("bias") != options["bias"]:
                 active = "自定义"
         if selected is not None:
             active = selected
@@ -895,10 +1253,13 @@ class Studio(QMainWindow):
                 checkpoint(12, "分条放大原图")
                 rgb = np.asarray(enlarge_rgb(rgb, trial))
             ref = load_rgb(guide) if isinstance(guide, str) else guide
-            work = prepare(rgb, *params, guide=ref, preset="studio", threshold=threshold,
-                           stroke=stroke, denoise=denoise, polarity=polarity,
-                           background=background, point=point, trace_limit=trace_limit,
-                           smart_width=smart_width)
+            if edit is not None:
+                work = regions.reprocess(current, *edit)
+            else:
+                work = prepare(rgb, guide=ref, **options)
+                if edits:
+                    checkpoint(None, "重放局部调整")
+                    work = regions.replay(work, edits)
             checkpoint(74, "检查留纸连接和线宽")
             check = work.check(active, *dims)
             stats = {}
@@ -910,7 +1271,11 @@ class Studio(QMainWindow):
                     count = cv2.connectedComponents(mask.astype(np.uint8), connectivity=4)[0] - 1
                 stats[key] = dict(components=count, ink_fraction=float(mask.mean()))
             work.params["comparisons"] = check[1]["comparisons"] = stats
-            return work, ref, check
+            review = None
+            if preview is not None:
+                checkpoint(98, "对照试算与原尺寸填色")
+                review = TrialReview.compare(active, preview, work.masks[active])
+            return work, ref, check, review
 
         def apply(result):
             if replacing or new_guide is not None:
@@ -919,13 +1284,17 @@ class Studio(QMainWindow):
                 self.history.save(self.work, self.active)
             self.refresh_history()
             if replacing:
+                if trial is None and not (self.native and source is self.native[0]):
+                    self._source_points.clear()
                 self.native = (source, self.filename) if trial else None
                 if trial:
                     self.enlarge.setCurrentIndex(0)
-            self.work, self.guide, check = result
-            self.point = point
-            self.focus_label.setText("自动主体 · Shift + 左键指定中心" if point is None else
-                                     f"主体中心：横 {point[0]:.0%} · 纵 {point[1]:.0%}")
+            self.work, self.guide, check, self.trial_review = result
+            if edit is None:
+                self.region_select.setChecked(False)
+            if not inspect:
+                self._source_points[self.converter] = point
+            self.update_mix_box()
             self.filename = name
             h, w = self.work.rgb.shape[:2]
             self.name.setText(f"{name}\n{w} × {h} px")
@@ -940,7 +1309,8 @@ class Studio(QMainWindow):
             self.weight_button.setText(f"查看智能线宽 · {self.work.params.get('emphasized_pixels',0)} px")
             low, high = (h*w*factor/1024**2 for factor in (48, 135))
             self.memory.setText(f"原尺寸处理内存粗估 {low:.0f}–{high:.0f} MiB · 复杂图可能更高")
-            self.guide_button.setText("移除 PS 线稿" if self.guide is not None else "附加同尺寸 PS 线稿")
+            if self.converter == DEFAULT_CONVERTER:
+                self.guide_button.setText("移除 PS 线稿" if self.guide is not None else "附加同尺寸 PS 线稿")
             self.view_buttons.button(1).setEnabled(not inspect)
             self.trace_index = 0
             count = self.work.params.get("restored_pixels", 0)
@@ -952,9 +1322,8 @@ class Studio(QMainWindow):
             self.deferred_next.setText(f"定位跳过的白线 · 蓝色 {skipped} 处")
             negative = self.work.params.get("negative", False)
             mixed = self.work.zones is not None
-            self.view_buttons.button(8).setEnabled(mixed)
             self.view_buttons.button(2).setText("成稿" if inspect else "混刻" if mixed else "阴刻" if negative else "阳刻")
-            self.technique.setText(f"当前：混刻 · 阴刻区 {self.work.params['dark_fraction']:.0%}，分区图越亮越优先保留细节。" if mixed else
+            self.technique.setText(f"混刻 · 阴刻区 {self.work.params['dark_fraction']:.0%}，分区图越亮越优先保留细节。" if mixed else
                                    "当前：阴刻 · 白线刻去，PS 白色图层叠黑底" if negative else
                                    "当前：阳刻 · 黑线保留，PS 黑色图层叠白底")
             self.view_buttons.button(5).setEnabled(not inspect)
@@ -964,7 +1333,7 @@ class Studio(QMainWindow):
                 b.deleteLater()
             for i, (key, mask) in enumerate(self.work.masks.items()):
                 stats = self.work.params["comparisons"][key]
-                b = QPushButton(f"  {key}   {stats['ink_fraction']:.1%}  ·  {stats['components']} 块")
+                b = QPushButton(f"  {key}\n  {stats['ink_fraction']:.1%} · {stats['components']} 块")
                 b.setToolTip("黑色面积比例 · 四连通块总数（目标 1 块）")
                 b.clicked.connect(lambda checked=False, k=key: self.check(k, 2))
                 self.options.addWidget(b, i // 3, i % 3)
@@ -979,8 +1348,20 @@ class Studio(QMainWindow):
             if replacing:
                 self.canvas.fitted = True
             self.accept_check(active, 4 if inspect and replacing else 2, check)
+            if edit is not None:
+                self.status.setText(f"框内已按{PHOTO_CATEGORIES[edit[1]]}重算 · Esc 收起选框    /    "
+                                    + self.status.text())
+            if self.trial_review is not None:
+                changes = self.trial_review.total
+                self.review_button.setText(f"复核试算 · {active} · {changes} 处大块差异")
+                if changes:
+                    self.status.setText(f"原尺寸与试算有 {changes} 处大块填色差异 · 在创作页复核"
+                                        f"面积最大的 {len(self.trial_review.changes)} 处。")
+                    if self.work.params.get("converter_info", {}).get("focus") == "fallback":
+                        self.status.setText(_FACE_HINT + " " + self.status.text())
 
-        self.run("本机处理中 · 提线、分区与结构分析…", process, apply)
+        message = "正在重算框内区域…" if edit is not None else "本机处理中 · 提线、分区与结构分析…"
+        self.run(message, process, apply)
 
     def check(self, key, view):
         dims = self.width_mm.value(), self.limit.value()
@@ -1003,8 +1384,14 @@ class Studio(QMainWindow):
         self.break_index = 0
         self.locate.setEnabled(bool(data["island_points"]))
         ends = len(data["open_ends"])
+        total = data["open_ends_total"]
         self.breaks.setEnabled(bool(ends))
-        self.breaks.setText(f"定位疑似断口 · {ends} 处" if ends else "未标出疑似断口")
+        self.breaks.setText(f"下一处疑似断口 · {total} 处" if ends else "未标出疑似断口")
+        self.break_jump.blockSignals(True)
+        self.break_jump.setRange(1, max(1, ends))
+        self.break_jump.setValue(1)
+        self.break_jump.setVisible(ends > 1)
+        self.break_jump.blockSignals(False)
         for b in self.choices.buttons():
             b.setChecked(b.property("key") == key)
         scale = data["mm_per_pixel"]
@@ -1012,6 +1399,8 @@ class Studio(QMainWindow):
         sheet = next((s for s in SHEETS if fitted_width(shape, s) == data["width_mm"]), "自定义")
         self.sheet_info.setText(f"当前幅面 · {sheet}　整图 {data['width_mm']:g} × {scale*shape[0]:.2f} mm")
         text = f"独立纸片  {data['islands']}    ·    共 {data['components']} 块"
+        if data["open_ends_truncated"]:
+            text += f"\n断口候选过多，分区抽样 {ends} / {total} 处"
         if not data["components"]:
             text = "空白稿 · 未检测到保留区域"
         if data["reference_mm"]:
@@ -1024,6 +1413,7 @@ class Studio(QMainWindow):
         self.preview_button.setEnabled(True)
         self.precision_info()
         self.save.setEnabled(True)
+        self.region_box.setEnabled(True)
         self.settings.setValue("denoise", data["denoise"])
         connectivity = (f"主体外还有 {data['islands']} 片，请在结构页复核" if data["islands"] else
                         "像素连通，仍需核对线宽" if data["components"] else "无留黑区域")
@@ -1031,6 +1421,8 @@ class Studio(QMainWindow):
         note = f" · 标出 {ends} 处疑似断口" if ends else ""
         if skipped:
             note += f" · 跳过 {skipped} 处可能断纸的白线"
+        if data.get("converter_info", {}).get("focus") == "fallback":
+            note += " · " + _FACE_HINT
         self.status.setText(f"{key}    /    黑色保留，白色刻去    /    {connectivity}{note}")
         for setting, value in (("width", data["width_mm"]), ("limit", data["reference_mm"])):
             self.settings.setValue(setting, value)
@@ -1039,11 +1431,14 @@ class Studio(QMainWindow):
                 self.settings.setValue("smart_width", data["smart_width"])
                 if self.smart.currentIndex() != data["smart_width"]:
                     self.dirty()
-            for setting in ("detail", "bias", "mode", "repair", "polarity", "trace_limit"):
+            if data["converter"] == DEFAULT_CONVERTER:
+                self.settings.setValue("mode", data["mode"])
+            for setting in ("detail", "bias", "repair", "polarity", "trace_limit"):
                 self.settings.setValue(setting, data[setting])
-            if self.polarity.currentData() != data["polarity"] or self.trace_limit.value() != data["trace_limit"]:
+            if (self.converter != data["converter"] or self.polarity.currentData() != data["polarity"]
+                    or self.trace_limit.value() != data["trace_limit"]):
                 self.dirty()
-            if data["polarity"] == "hybrid":
+            if "background" in data:
                 self.settings.setValue("background", data["background"])
                 if self.background.value() != data["background"] or self.point != data["point"]:
                     self.dirty()
@@ -1097,6 +1492,10 @@ class Studio(QMainWindow):
                             f"   /   起点 ({x}, {y})   /   面积 {area} px²")
         self.island_index = (self.island_index + 1) % len(points)
 
+    def jump_break(self, index):
+        self.break_index = index-1
+        self.next_break()
+
     def next_break(self):
         points = self.report["open_ends"]
         x, y, xx, yy = points[self.break_index]
@@ -1109,7 +1508,10 @@ class Studio(QMainWindow):
         gap = max(abs(x-xx), abs(y-yy))-1
         reason = (f"相向线端相隔 {gap} px · 约 {gap*self.report['mm_per_pixel']:.3f} mm"
                   if gap else "仅角点接触，留纸不相连")
-        self.status.setText(f"疑似断口 {self.break_index+1}/{len(points)}（最多 300 处） · "
+        self.break_jump.blockSignals(True)
+        self.break_jump.setValue(self.break_index+1)
+        self.break_jump.blockSignals(False)
+        self.status.setText(f"疑似断口 {self.break_index+1}/{len(points)} · "
                             f"{reason} · 按住空格核对是否为有意留白")
         self.break_index = (self.break_index+1) % len(points)
 
@@ -1120,6 +1522,7 @@ class Studio(QMainWindow):
             self.canvas.fitted = True
         self.last_view = index
         if index == 5:
+            self.region_select.setChecked(False)
             self.compare()
             return
         if index == 0:
@@ -1189,10 +1592,12 @@ class Studio(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "原图试算", str(exc))
             return
-        self.generate(self.work.rgb, self.filename+" · 放大试算", trial=size)
+        edits = scaled_regions(self.edits(), self.work.rgb.shape, size[::-1])
+        self.generate(self.work.rgb, self.filename+" · 放大试算", trial=size, focus=self.point, edits=edits)
 
     def restore_native(self):
-        self.generate(*self.native)
+        edits = scaled_regions(self.edits(), self.work.rgb.shape, self.native[0].shape)
+        self.generate(*self.native, focus=self.point, edits=edits)
 
     def precision_options(self):
         return dict(mode=self.enlarge.currentData(), custom=self.custom_px.value(),

@@ -5,7 +5,7 @@ body:
     id: version
     attributes:
       label: KoiCut 版本与系统 / Version and OS
-      placeholder: 1.1.0 · Windows 11 x64 · 免安装版
+      placeholder: 2.0.0 · Windows 11 x64 · 免安装版
     validations:
       required: true
   - type: textarea

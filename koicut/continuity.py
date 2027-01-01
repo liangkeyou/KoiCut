@@ -24,11 +24,49 @@ class Trace:
             for _ in range(min(6, self.limit)):
                 front |= cv2.dilate(front, kernel) & seam
             result |= front != 0
+        if not options.get("light"):
+            result = _anchored_ink(lines, result, gray)
         if self.added is None:
             self.added = result & ~lines
         else:
             self.added |= result & ~lines
         return result
+
+    def apply_ink(self, lines, proposals, variants):
+        """Never fill an entire eight-connected white accent by tracing.
+
+        The drafts already include the original ink and all fill decisions.
+        A white component disappears precisely when an eight-connected patch
+        of newly painted white pixels has no neighbouring white left. Test
+        each draft independently and veto the whole offending path.
+        """
+        pending = proposals & ~lines
+        if not pending.any():
+            return lines
+        reject = np.zeros_like(pending)
+        kernel = np.ones((3, 3), np.uint8)
+        for mask in variants.values():
+            checkpoint()
+            paint = pending & ~mask
+            if not paint.any():
+                continue
+            near = cv2.dilate((~(mask | pending)).view(np.uint8), kernel)
+            if not (paint & (near == 0)).any():
+                continue
+            count, labels = cv2.connectedComponents(paint.view(np.uint8), connectivity=8)
+            erased = np.ones(count, bool)
+            erased[0] = False
+            erased[labels[paint & (near != 0)]] = False
+            reject |= erased[labels]
+            del labels
+        if reject.any():
+            count, paths = cv2.connectedComponents(pending.view(np.uint8), connectivity=8)
+            skip = np.zeros(count, bool)
+            skip[paths[reject]] = True
+            pending &= ~skip[paths]
+        for mask in variants.values():
+            mask |= pending
+        return lines | pending
 
     def apply_cuts(self, cuts, proposals, variants):
         """Only remove retained pixels if every version preserves its pieces.
@@ -69,6 +107,42 @@ class Trace:
         for mask in variants.values():
             mask[pending] = False
         return cuts | pending
+
+
+def _anchored_ink(lines, result, gray):
+    """Reject disconnected flecks from gradients beside an existing edge.
+
+    A real one-pixel diagonal often has no four-neighbour ink at all. Keep
+    those components when they have a narrow local ridge in the original.
+    Never invent a bridge between diagonal samples.
+    """
+    pending = result & ~lines
+    if not pending.any():
+        return result
+    cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+    contact = cv2.dilate(lines.view(np.uint8), cross)
+    if not (pending & (contact == 0)).any():
+        return result
+    count, labels = cv2.connectedComponents(pending.view(np.uint8), connectivity=4)
+    keep = np.zeros(count, bool)
+    keep[labels[pending & (contact != 0)]] = True
+    h, w = gray.shape
+    step = max(1, 500_000 // w)
+    for start in range(0, h, step):
+        checkpoint()
+        band = slice(start, start+step)
+        y, x = np.nonzero(pending[band] & ~keep[labels[band]])
+        if not len(y):
+            continue
+        y += start
+        ridge = np.zeros(len(y), np.uint8)
+        for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
+            a = gray[(y+dy).clip(0, h-1), (x+dx).clip(0, w-1)]
+            b = gray[(y-dy).clip(0, h-1), (x-dx).clip(0, w-1)]
+            np.maximum(ridge, np.minimum(a, b), out=ridge)
+        clear = ridge.astype(np.int16) - gray[y, x] >= 6
+        keep[labels[y[clear], x[clear]]] = True
+    return lines | keep[labels]
 
 
 def _reach(anchors, weak, kernel, length):

@@ -12,14 +12,29 @@ def smoke_test():
     from tempfile import TemporaryDirectory
     from PySide6.QtCore import QThreadPool
     from koicut.compare import CompareDialog
+    from koicut.converters import PHOTO_CATEGORIES, bodies, face, subject
     from koicut.geometry_ui import GeometryDialog
     from koicut.pipeline import prepare
+    from koicut.regions import reprocess
     from koicut.sample import sample
     from koicut.showcase import export_png
     from koicut.storage import export_bundle, load_rgb
     import numpy as np
 
     with TemporaryDirectory() as tmp:
+        # Exercise every bundled model inside the extracted distribution.
+        face.self_test()
+        subject.self_test()
+        bodies.self_test()
+        for converter in PHOTO_CATEGORIES:
+            photo = prepare(sample()[::6, ::6].copy(), converter=converter, preset="studio",
+                            denoise=2, polarity="auto")
+            assert len(photo.masks) == 6 and photo.params["converter"] == converter
+            if converter in ("auto", "mixed"):
+                assert photo.params["converter_info"]["applied"] in PHOTO_CATEGORIES
+                patch = reprocess(photo, (8, 8, 84, 84), "nature", 64)
+                assert len(patch.params["regions"]) == 1
+                assert np.array_equal(photo.lines[84:], patch.lines[84:])
         work = prepare(sample()[::4, ::4].copy(), polarity="hybrid", denoise=2,
                        preset="studio", smart_width=2)
         overlay, data = work.check("均衡", 280, 0)

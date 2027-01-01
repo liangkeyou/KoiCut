@@ -8,34 +8,26 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 from .progress import checkpoint
+from .render import paper
 
 
 def load_rgb(path, *, thumbnail=0):
     with Image.open(path) as image:
         if image.width * image.height > 40_000_000:
             raise ValueError("当前版本支持至 4000 万像素，请先在 PS 中缩小副本。")
-        if thumbnail:
-            # JPEG decoders can reduce before producing any full-size RGB buffers.
-            original = image.size
-            if image.getexif().get(274, 1) in (5, 6, 7, 8):
-                original = original[::-1]
-            image.thumbnail((thumbnail, thumbnail), Image.Resampling.LANCZOS)
-        image = ImageOps.exif_transpose(image)
+        # Orientation and the white matte must precede reduction in both trial paths.
+        ImageOps.exif_transpose(image, in_place=True)
+        original = image.size
         if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
             rgba = image.convert("RGBA")
             image = Image.new("RGB", rgba.size, "white")
             image.paste(rgba, mask=rgba.getchannel("A"))
-        rgb = np.asarray(image.convert("RGB"))
+        if image.mode != "RGB":
+            image = image.convert("RGB")
+        if thumbnail:
+            image.thumbnail((thumbnail, thumbnail), Image.Resampling.LANCZOS)
+        rgb = np.asarray(image)
         return (rgb, original) if thumbnail else rgb
-
-
-def paper(mask, red=False, colors=None):
-    if not red:
-        return (~mask).astype(np.uint8) * 255
-    ink, background = colors or ((158, 26, 34), (255, 249, 235))
-    rgb = np.full((*mask.shape, 3), background, np.uint8)
-    rgb[mask] = ink
-    return rgb
 
 
 def export_bundle(folder, lines, designs, selected, overlay, report, *, dpi_copy=0,

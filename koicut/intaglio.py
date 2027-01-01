@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 from .progress import checkpoint
 
-from .denoise import clean, smooth
+from .denoise import clean, smooth, paper_grain
 from .lines import extract
 
 
@@ -55,6 +55,8 @@ def carve(rgb, mode, detail, bias, repair, guide, stroke, denoise, preset, pitch
     span = max(48, hi - lo)
     lut = np.clip((np.arange(256) - lo) * 255 / span, 0, 255).astype(np.uint8)
     if denoise >= 2:
+        if denoise == 2 and guide is None and mode != "scan" and not pitch:
+            gray = paper_grain(gray, negative=True)
         if span < 115:
             gray = _descreen(gray)
         if max(gray.shape) > 3000:
@@ -65,7 +67,7 @@ def carve(rgb, mode, detail, bias, repair, guide, stroke, denoise, preset, pitch
         tone = smooth(tone)
     if guide is None:
         src = cv2.cvtColor(255-tone, cv2.COLOR_GRAY2RGB)
-        cuts = extract(src, mode, detail, repair)
+        cuts = extract(src, mode, detail, repair, guard=False)
         del src
     else:
         cuts = extract(guide, "scan", detail, repair)

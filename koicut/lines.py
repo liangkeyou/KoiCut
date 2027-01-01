@@ -26,7 +26,25 @@ def _shift(padded, shape, border, dy, dx):
     return padded[y:y + shape[0], x:x + shape[1]]
 
 
-def _ridge(gray, smooth):
+def _across_ink(tone, dy, dx, step):
+    """Has a long probe crossed darker ink before reaching its samples?
+
+    A light sliver between two strokes can be darker than both *distant*
+    samples. Look for a deeper trough along this axis only: a crossing on
+    another axis cannot disqualify an otherwise supported thin stroke.
+    Keep dark pigment and tolerate modest shading and antialiasing.
+    """
+    span = 2*step + 1
+    if dy and dx:
+        kernel = np.eye(span, dtype=np.uint8)
+        if dx < 0:
+            kernel = kernel[:, ::-1]
+    else:
+        kernel = np.ones((span if dy else 1, span if dx else 1), np.uint8)
+    return (tone >= 108) & (cv2.subtract(tone, cv2.erode(tone, kernel)) > 30)
+
+
+def _ridge(gray, smooth, guard=True):
     # Look for lighter pixels on BOTH sides of a stroke. A single tone
     # boundary has no such pair; a wide ink stroke gives one filled band.
     radius = min(16, max(8, round(max(gray.shape) / 160)))
@@ -42,7 +60,10 @@ def _ridge(gray, smooth):
             step = round(distance * 0.7071) if dx and dy else distance
             a = _shift(padded, gray.shape, radius, dy * step, dx * step)
             b = _shift(padded, gray.shape, radius, -dy * step, -dx * step)
-            cv2.max(best, cv2.min(a, b), dst=best)
+            sides = cv2.min(a, b)
+            if guard and step >= 2:
+                sides[_across_ink(center, dy, dx, step)] = 0
+            cv2.max(best, sides, dst=best)
         # Discount broad valleys (soft shading) more than narrow marks.
         contrast = cv2.subtract(best, center)
         if distance == radius:
@@ -51,7 +72,7 @@ def _ridge(gray, smooth):
     return score
 
 
-def _color_score(rgb, gray, score, sigma):
+def _color_score(rgb, gray, score, sigma, guard=True):
     # A colored pen can have the same luminance as the wash behind it.
     # Test both polarities of channel differences, never a one-sided step.
     radius = min(16, max(8, round(max(gray.shape) / 160)))
@@ -72,8 +93,11 @@ def _color_score(rgb, gray, score, sigma):
                 step = round(distance * .7071) if dx and dy else distance
                 a = _shift(padded, gray.shape, radius, dy * step, dx * step)
                 b = _shift(padded, gray.shape, radius, -dy * step, -dx * step)
-                cv2.max(color, cv2.subtract(cv2.min(a, b), dark), dst=color)
-                cv2.max(color, cv2.subtract(light, cv2.max(a, b)), dst=color)
+                contrast = cv2.max(cv2.subtract(cv2.min(a, b), dark),
+                                   cv2.subtract(light, cv2.max(a, b)))
+                if guard and step >= 2:
+                    contrast[_across_ink(gray, dy, dx, step)] = 0
+                cv2.max(color, contrast, dst=color)
     # Neutral paper between two colored strokes is also an opponent extremum.
     chroma = cv2.max(cv2.absdiff(cv2.extractChannel(rgb, 0), green),
                      cv2.absdiff(cv2.extractChannel(rgb, 2), green))
@@ -152,7 +176,7 @@ def _silhouettes(gray, smooth, ink, high):
     return ink | keep[labels]
 
 
-def extract(rgb, mode="balanced", detail=50, repair=True):
+def extract(rgb, mode="balanced", detail=50, repair=True, *, guard=True, grain=False):
     """Return an HxW boolean ink mask (True = black) for uint8 RGB input.
 
     Higher detail retains fainter and smaller marks. Scan favors pencil lines.
@@ -167,6 +191,9 @@ def extract(rgb, mode="balanced", detail=50, repair=True):
 
     sigma, base, multiplier, area = _MODES[mode]
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    if grain and mode != "scan":
+        from .denoise import paper_grain
+        gray = paper_grain(gray)
     noise = _noise(gray)
     sensitivity = 2 ** ((50 - float(detail)) / 50)
     high = max(base * sensitivity, noise * multiplier, 5)
@@ -177,9 +204,10 @@ def extract(rgb, mode="balanced", detail=50, repair=True):
         high = max(high, 2.65 * noise)
         low = max(low, 1.45 * noise)
     smooth = cv2.GaussianBlur(gray, (5, 5), sigma)
-    score = _ridge(gray, smooth)
+    guard = guard and mode != "scan"
+    score = _ridge(gray, smooth, guard)
     if mode != "clean":
-        _color_score(rgb, gray, score, sigma)
+        _color_score(rgb, gray, score, sigma, guard)
     wide = _wide_ink(gray, smooth, mode == "scan")
     cv2.max(score, wide.astype(np.uint8) * 60, dst=score)
     del wide

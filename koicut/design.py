@@ -22,6 +22,46 @@ def _regions(lines):
     return labels, inside, stats
 
 
+def _wash_boundary(gray, lines, labels, inside):
+    """Find small leaks in nearly closed dark washes, for flood filling only.
+
+    Reduction can leave a short gap in a silhouette. A candidate boundary
+    must follow the light side of a real tonal edge near an existing stroke.
+    Do not close intentional swaths of open paper or paint this boundary.
+    """
+    exterior = ~inside
+    exterior[0] = False
+    paper = exterior[labels]
+    dark = (gray < 140).view(np.uint8)
+    minimum = max(128, lines.size // 1000)
+    if cv2.countNonZero(paper & dark) < minimum:
+        return None
+    checkpoint()
+    cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+    gap = (cv2.dilate(dark, np.ones((3, 3), np.uint8)) != dark) & paper
+    gap &= cv2.dilate(lines.view(np.uint8), np.ones((9, 9), np.uint8)) != 0
+    if not gap.any():
+        return None
+    cells = (paper & ~gap).view(np.uint8)
+    count, groups, stats, _ = cv2.connectedComponentsWithStats(cells, connectivity=4)
+    valid = stats[:, 4] >= minimum
+    valid[0] = False
+    for edge in (groups[0], groups[-1], groups[:, 0], groups[:, -1]):
+        valid[edge] = False
+    if not valid.any():
+        return None
+    # Require an overwhelmingly dark interior and at least 98% of the
+    # perimeter already closed by the original stroke grid.
+    bright = (cells != 0) & (dark == 0)
+    valid &= np.bincount(groups[bright], minlength=count) <= .05*stats[:, 4]
+    rim = (cells != 0) & (cv2.erode(cells, cross) == 0)
+    near = rim & (cv2.dilate(gap.view(np.uint8), cross) != 0)
+    contact = np.bincount(groups[near], minlength=count)
+    valid &= (contact > 0) & (contact <= .02*np.bincount(groups[rim], minlength=count))
+    if valid.any():
+        return gap & (cv2.dilate(valid[groups].view(np.uint8), cross) != 0)
+
+
 def _neighbors(labels, count):
     """Unique cell pairs facing each other across one horizontal/vertical wall."""
     pairs = []
@@ -76,7 +116,8 @@ def _context(labels, inside, stats, color, tone, score):
     return negative, pooled, adjacent
 
 
-def designs(rgb: np.ndarray, lines: np.ndarray, bias=0, preset="classic") -> dict[str, np.ndarray]:
+def designs(rgb: np.ndarray, lines: np.ndarray, bias=0, preset="classic", *,
+            stabilize=False) -> dict[str, np.ndarray]:
     """Return three nested classic masks or five fixed studio studies and a custom mask.
 
     Positive bias adds ink. Exterior paper and source strokes are invariant.
@@ -93,6 +134,12 @@ def designs(rgb: np.ndarray, lines: np.ndarray, bias=0, preset="classic") -> dic
     if studio:
         names.extend(("精雕", "强对比", "自定义"))
     labels, inside, stats = _regions(lines)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    if stabilize:
+        virtual = _wash_boundary(gray, lines, labels, inside)
+        if virtual is not None:
+            labels, inside, stats = _regions(lines | virtual)
+            del virtual
     if not inside.any():
         return {name: lines.copy() for name in names}
 
@@ -111,7 +158,6 @@ def designs(rgb: np.ndarray, lines: np.ndarray, bias=0, preset="classic") -> dic
                                  minlength=len(inside))
         return (total / divisor).astype(np.float32)
 
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     color = np.column_stack([mean(rgb[..., i]) for i in range(3)])
     tone = color @ np.array([.299, .587, .114], np.float32)
     # Compare each cell with its neighborhood at illustration scale.
@@ -119,7 +165,16 @@ def designs(rgb: np.ndarray, lines: np.ndarray, bias=0, preset="classic") -> dic
     size = max(9, round(min(lines.shape) / 12) | 1)
     surround = mean(cv2.blur(gray, (size, size)))
     chroma = np.ptp(color, axis=1) * 255 / np.maximum(1, color.max(axis=1))
-    score = tone - 0.32 * np.clip(surround - tone, -80, 80) - 0.08 * chroma
+    # Large enclosed washes often change their boundary slightly on reduction.
+    # On these cells prioritise the pigment itself over the colour of a
+    # neighbouring sheet. Keep the full local adjustment for small accents.
+    # A continuous transition avoids another size-dependent decision boundary.
+    context = 0.32 * np.clip(surround - tone, -80, 80) + 0.08 * chroma
+    coverage = np.clip(area / max(64., .004 * lines.size), 0, 1)
+    score = tone - context * (1 - .8 * coverage)
+    # Prefer open paper for large ambiguous mid-tones. This margin falls
+    # away for genuine shadows and tiny details, leaving them responsive.
+    score += 4 * coverage * np.clip(1 - np.abs(tone - 140)/35, 0, 1)
 
     # Keep tiny counters in filigree open unless distinctly dark. Retain
     # bright in-cell reflections even when the enclosing pigment is black.

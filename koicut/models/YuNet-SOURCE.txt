@@ -1,0 +1,20 @@
+YuNet face detector, UNMODIFIED upstream ONNX file
+Copyright (c) 2020 Shiqi Yu <shiqi.yu@gmail.com>
+License: MIT. See YuNet-LICENSE.txt for the full upstream notice.
+
+Repository: https://github.com/opencv/opencv_zoo
+Revision: 48b10fa505aeb51fbd127fc60a5c660040e823b7
+Upstream description and license:
+https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet
+https://raw.githubusercontent.com/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/LICENSE
+
+File: face_detection_yunet_2026may.onnx
+Size: 229738 bytes
+SHA-256: ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0
+Git LFS pointer:
+https://raw.githubusercontent.com/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/face_detection_yunet_2026may.onnx
+Binary:
+https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/face_detection_yunet_2026may.onnx
+
+KoiCut uses the dynamic-shape model locally to position the portrait box
+and five landmarks. The detector performs no identity matching.

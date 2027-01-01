@@ -1,5 +1,7 @@
 """Geometric checks on retained pixels. No material assumptions or mask edits."""
 
+from itertools import islice, zip_longest
+
 import cv2
 import numpy as np
 from .progress import checkpoint
@@ -54,68 +56,107 @@ def _trace_points(restored, labels):
     return {"trace_points": points, "trace_between_pieces": int(risk.sum())}
 
 
-def _open_ends(labels, limit=300):
-    """Locate corner contacts and opposed thin tips on *different* pieces.
+# Retain every hit for ordinary drawings. Bound the JSON and navigation list
+# even if an input contains millions of checkerboard contacts.
+_END_LIMIT = 10_000
+_CELL = 12
+_MAX_SPAN = 25  # Endpoint separation, including one step beyond the gap.
 
-    An intentional opening can look exactly like a break. Return coordinates
-    for inspection only. Prefer actual corner contacts; group nearby hits
-    between the same two pieces to avoid cycling through one thick stroke.
-    """
-    points, visited = [], set()
 
-    def add(field, y1, x1, y2, x2, transpose=False):
-        a, b = int(field[y1, x1]), int(field[y2, x2])
-        if transpose:
-            x1, y1, x2, y2 = y1, x1, y2, x2
-        key = min(a, b), max(a, b), (x1+x2)//24, (y1+y2)//24
-        if key not in visited:
-            visited.add(key)
-            points.append(list(map(int, (x1, y1, x2, y2))))
-        return len(points) >= limit
+def _tips(field):
+    """Aligned thin endpoints. The caller transposes the tile for vertical gaps."""
+    h, w = field.shape
+    if h < 9 or w < 11:
+        return np.empty((0, 4), np.int32)
+    ink = field[4:-4] != 0
+    ends = np.flatnonzero(ink[:, :-1] & ~ink[:, 1:])
+    begins = np.flatnonzero(~ink[:, :-1] & ink[:, 1:])
+    pos = np.searchsorted(begins, ends)
+    ok = pos < len(begins)
+    y, x = np.divmod(ends[ok], w-1)
+    yy, xx = np.divmod(begins[pos[ok]], w-1)
+    xx += 1
+    ok = (y == yy) & (x >= 4) & (xx+4 < w) & (xx-x <= _MAX_SPAN)
+    y, x, xx = y[ok]+4, x[ok], xx[ok]
+    first, second = field[y, x], field[y, xx]
+    ok = first != second
+    for step in range(1, 5):
+        ok &= (field[y, x-step] == first) & (field[y, xx+step] == second)
+    for off in (-4, 4):
+        ok &= (field[y+off, x-2] != first) & (field[y+off, xx+2] != second)
+    return np.column_stack((x[ok], y[ok], xx[ok], y[ok])).astype(np.int32)
 
+
+def _region_ends(labels, left, top, right, bottom, areas, limit):
+    """Assign each pair to the region containing its midpoint, including seams."""
+    # A tip's midpoint can be 13 px from its endpoint. Its anchor needs 4 more.
+    halo = (_MAX_SPAN+1)//2+4
+    x0, y0 = max(0, left-halo), max(0, top-halo)
+    field = labels[y0:bottom+halo, x0:right+halo]
+    groups = []
+    for i in (0, 1):
+        a = field[:-1, i:i+field.shape[1]-1]
+        b = field[1:, 1-i:field.shape[1]-i]
+        y, x = np.nonzero((a != 0) & (b != 0) & (a != b))
+        groups.append(np.column_stack((x+i, y, x+1-i, y+1)).astype(np.int32))
+    groups.extend((_tips(field), _tips(field.T)[:, [1, 0, 3, 2]]))
+    points = np.concatenate(groups)
+    points += (x0, y0, x0, y0)
+    x, y, xx, yy = points.T
+    mx, my = (x+xx)//2, (y+yy)//2
+    owned = (mx >= left) & (mx < right) & (my >= top) & (my < bottom)
+    points = points[owned]
+    if not len(points):
+        return points, 0
+
+    # The 12-pixel grouping cells never straddle region edges. Keep the first
+    # representative of each unordered component pair per cell (corner first).
+    x, y, xx, yy = points.T
+    cell = (my[owned]//_CELL)*((labels.shape[1]+_CELL-1)//_CELL) + mx[owned]//_CELL
+    a, b = labels[y, x], labels[yy, xx]
+    pair = np.minimum(a, b).astype(np.int64)*len(areas) + np.maximum(a, b)
+    order = np.lexsort((pair, cell))
+    prev, curr = order[:-1], order[1:]
+    keep = order[np.r_[True, (cell[prev] != cell[curr]) | (pair[prev] != pair[curr])]]
+
+    # Interleave contacts, horizontal gaps and vertical gaps. Inside each
+    # kind prefer short gaps and pairs where even the smaller piece is large.
+    kind = np.where(x[keep] == xx[keep], 2, (y[keep] == yy[keep]).astype(np.int8))
+    span = np.maximum(abs(x[keep]-xx[keep]), abs(y[keep]-yy[keep]))
+    size = np.minimum(areas[a[keep]], areas[b[keep]])
+    order = np.lexsort((keep, -size, span, kind))
+    counts = np.bincount(kind)
+    offsets = counts.cumsum()-counts
+    rank = np.arange(len(order))-offsets[kind[order]]
+    selected = order[np.argsort(rank, kind="stable")[:limit]]
+    return points[keep[selected]], len(keep)
+
+
+def _scan_ends(labels, areas, limit):
+    """Round-robin across the canvas; report the full grouped count at any limit."""
     h, w = labels.shape
-    rows = max(1, 500_000//w)
-    for start in range(0, h-1, rows):
-        checkpoint()
-        block = labels[start:start+rows+1]
-        for left, right in ((0, 1), (1, 0)):
-            a = block[:-1, left:left+w-1]
-            b = block[1:, right:right+w-1]
-            y, x = np.nonzero((a != 0) & (b != 0) & (a != b))
-            for j, i in zip(y, x):
-                if add(labels, start+j, i+left, start+j+1, i+right):
-                    return points
+    # About 8 × 8 regions, with more subdivisions across very thin canvases.
+    def step(length, other):
+        n = max(8, 64//((other+_CELL-1)//_CELL))
+        return ((length+_CELL*n-1)//(_CELL*n))*_CELL
 
-    for field, transpose in ((labels, False), (labels.T, True)):
-        h, w = field.shape
-        if h < 9 or w < 11:
-            continue
-        rows = max(1, 500_000//w)
-        for start in range(4, h-4, rows):
+    dx, dy = step(w, h), step(h, w)
+    batches, total = [], 0
+    for top in range(0, h, dy):
+        for left in range(0, w, dx):
             checkpoint()
-            block = field[start:min(h-4, start+rows)]
-            ink = block != 0
-            ends = np.flatnonzero(ink[:, :-1] & ~ink[:, 1:])
-            begins = np.flatnonzero(~ink[:, :-1] & ink[:, 1:])
-            if not len(ends) or not len(begins):
-                continue
-            pos = np.searchsorted(begins, ends)
-            ok = pos < len(begins)
-            y, x = np.divmod(ends[ok], w-1)
-            yy, xx = np.divmod(begins[pos[ok]], w-1)
-            xx += 1
-            ok = (y == yy) & (x >= 4) & (xx+4 < w) & (xx-x <= 25)
-            y, x, xx = y[ok]+start, x[ok], xx[ok]
-            first, second = field[y, x], field[y, xx]
-            ok = first != second
-            for step in range(1, 5):
-                ok &= (field[y, x-step] == first) & (field[y, xx+step] == second)
-            for off in (-4, 4):
-                ok &= (field[y+off, x-2] != first) & (field[y+off, xx+2] != second)
-            for j, i, end in zip(y[ok], x[ok], xx[ok]):
-                if add(field, j, i, j, end, transpose):
-                    return points
-    return points
+            group, count = _region_ends(labels, left, top, min(w, left+dx),
+                                        min(h, top+dy), areas, limit)
+            if count:
+                batches.append(group)
+                total += count
+    points = (p.tolist() for row in zip_longest(*batches) for p in row if p is not None)
+    return list(islice(points, limit)), total
+
+
+def _open_ends(labels, limit=300):
+    """Compatibility helper for callers interested only in the first page."""
+    return _scan_ends(labels, np.bincount(labels.ravel()), limit)[0]
 
 
 def analyze(mask, width_mm, threshold_mm, restored=None):
@@ -139,6 +180,7 @@ def analyze(mask, width_mm, threshold_mm, restored=None):
     overlay = np.full((*mask.shape, 3), 255, dtype=np.uint8)
     narrow_pixels = 0
     locations = []
+    ends, total = [], 0
     if components:
         areas = np.bincount(labels.ravel(), minlength=count)
         largest = int(areas[1:].argmax()) + 1
@@ -148,6 +190,7 @@ def analyze(mask, width_mm, threshold_mm, restored=None):
         # Report a real pixel in each component rather than a centroid that
         # might fall inside a cut-out. Bound navigation data for noisy scans.
         if components > 1:
+            ends, total = _scan_ends(labels, areas, _END_LIMIT)
             areas[[0, largest]] = 0
             n = min(500, components - 1)
             ids = np.argpartition(areas, -n)[-n:]
@@ -173,5 +216,7 @@ def analyze(mask, width_mm, threshold_mm, restored=None):
         "narrow_pixels": narrow_pixels,
         "mm_per_pixel": scale,
         "island_points": locations,
-        "open_ends": _open_ends(labels) if components > 1 else [],
+        "open_ends": ends,
+        "open_ends_total": total,
+        "open_ends_truncated": total > len(ends),
     }

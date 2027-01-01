@@ -4,6 +4,15 @@ from datetime import datetime
 
 import numpy as np
 
+from .converters import DEFAULT_CONVERTER, PHOTO_CATEGORIES
+
+
+def source_name(params):
+    if params["mode"] == "inspect":
+        return "PS 成稿"
+    key = params.get("converter", DEFAULT_CONVERTER)
+    return "插画" if key == DEFAULT_CONVERTER else PHOTO_CATEGORIES.get(key, key)
+
 
 @dataclass(eq=False)
 class Revision:
@@ -20,16 +29,30 @@ class Revision:
     def title(self):
         p = self.params
         mode = {"auto": "自动", "hybrid": "混刻", "positive": "阳刻", "negative": "阴刻"}.get(
-            p.get("polarity"), "PS")
-        return f"{'★ ' if self.favorite else ''}{self.time} {mode} · {self.key} · 净化 {p['denoise']}"
+            p.get("polarity"), "")
+        count = len(p.get("regions", ()))
+        edits = f" · 局部 {count}" if count else ""
+        return f"{'★ ' if self.favorite else ''}{self.time} {source_name(p)} {mode} · {self.key} · 净化 {p['denoise']}{edits}"
 
     def summary(self):
         p = self.params
         if p["mode"] == "inspect":
-            return f"阈值 {p['threshold']}，净化 {p['denoise']}"
-        mode = {"balanced": "均衡", "clean": "简化", "fine": "精细", "scan": "铅笔"}[p["mode"]]
-        return (f"{mode}提线，细节 {p['detail']}，留黑 {p['bias']:+}，线宽 {p['stroke']:+} px，"
+            return f"PS 成稿 · 阈值 {p['threshold']}，净化 {p['denoise']}"
+        mode = {"balanced": "均衡", "clean": "简化", "fine": "精细", "scan": "铅笔"}.get(
+            p["mode"], p["mode"])
+        text = (f"{source_name(p)} · {mode}提线，细节 {p['detail']}，留黑 {p['bias']:+}，线宽 {p['stroke']:+} px，"
                 f"智能 {p.get('smart_width', 0)}，追线 {p['trace_limit'] if p['repair'] else '关'}")
+        if "background" in p:
+            text += f"，背景简化 {p['background']}%"
+        info = p.get("converter_info", {})
+        if p.get("converter") == "auto" and info.get("applied") in PHOTO_CATEGORIES:
+            text += f"，采用{PHOTO_CATEGORIES[info['applied']]}"
+        if p.get("regions"):
+            text += f"，局部重算 {len(p['regions'])} 处"
+        if p.get("point") is not None:
+            x, y = p["point"]
+            text += f"，指定中心 ({x:.0%}, {y:.0%})"
+        return text
 
 
 class History:

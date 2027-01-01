@@ -7,7 +7,8 @@ from PySide6.QtWidgets import (
     QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
-from .storage import paper
+from .converters import TECHNIQUES
+from .render import paper
 
 
 class RegisteredView(QWidget):
@@ -26,11 +27,11 @@ class RegisteredView(QWidget):
         self.scale = 1.
         self.peek = False
 
-    def set_sources(self, left, right):
-        if left.shape[:2] != right.shape[:2]:
+    def set_sources(self, left, right, *extra):
+        if any(left.shape[:2] != a.shape[:2] for a in (right, *extra)):
             raise ValueError("对照图像的尺寸必须一致。")
         self.h, self.w = left.shape[:2]
-        self.sources = left, right
+        self.sources = left, right, *extra
         self.cache = {}
         if self.fit_mode:
             self.fit()
@@ -43,7 +44,7 @@ class RegisteredView(QWidget):
         self.update()
 
     def pane_width(self):
-        return self.width()/2 if self.mode == 0 else self.width()
+        return self.width()/max(2, len(self.sources)) if self.mode == 0 else self.width()
 
     def fit(self):
         if not self.sources:
@@ -126,7 +127,7 @@ class RegisteredView(QWidget):
                 return
             pw, h = self.pane_width(), self.height()
             split = self.width()*self.amount/100 if self.mode else pw
-            for i in (0, 1):
+            for i in range(len(self.sources)):
                 p.save()
                 if self.mode == 0:
                     p.translate(i*pw, 0)
@@ -141,7 +142,8 @@ class RegisteredView(QWidget):
                 p.restore()
             if self.mode != 2:
                 p.setPen(QPen(QColor("#20564d"), 2))
-                p.drawLine(QPointF(split, 0), QPointF(split, h))
+                for i in range(1, len(self.sources)):
+                    p.drawLine(QPointF(i*split, 0), QPointF(i*split, h))
                 if self.mode == 1:
                     grip = QRectF(split-12, h/2-17, 24, 34)
                     p.fillRect(grip, QColor("#20564d"))
@@ -151,8 +153,55 @@ class RegisteredView(QWidget):
             p.end()
 
 
+class TechniqueDialog(QDialog):
+    """Compare one design under all three techniques on the same grid."""
+    def __init__(self, parent, rgb, trials, selected):
+        super().__init__(parent)
+        self.resize(1160, 760)
+        self.setWindowTitle("KoiCut · 三种刻法试算")
+        self.trials = trials
+        self.technique = None
+        layout = QVBoxLayout(self)
+        top = QHBoxLayout()
+        layout.addLayout(top)
+        top.addWidget(QLabel("同步切稿"))
+        self.choice = QComboBox()
+        self.choice.addItems(list(trials["positive"]))
+        self.choice.setCurrentText(selected)
+        top.addWidget(self.choice)
+        top.addWidget(QLabel("滚轮缩放 · 拖动平移 · 选择刻法后按原尺寸重新生成"), 1)
+        source = QPushButton("按住看原图")
+        top.addWidget(source)
+        fit = QPushButton("适应")
+        top.addWidget(fit)
+        close = QPushButton("返回")
+        close.clicked.connect(self.reject)
+        top.addWidget(close)
+        self.view = RegisteredView()
+        layout.addWidget(self.view, 1)
+        source.pressed.connect(lambda: self.view.set_sources(rgb, rgb, rgb))
+        source.released.connect(self.refresh)
+        fit.clicked.connect(self.view.fit)
+        self.choice.currentTextChanged.connect(self.refresh)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        for mode, title in TECHNIQUES.items():
+            b = QPushButton("选用" + title)
+            b.clicked.connect(lambda checked=False, m=mode: self.select(m))
+            row.addWidget(b, 1)
+        self.refresh()
+
+    def refresh(self):
+        key = self.choice.currentText()
+        self.view.set_sources(*(paper(self.trials[m][key]) for m in TECHNIQUES))
+
+    def select(self, mode):
+        self.technique = mode
+        self.accept()
+
+
 class CompareDialog(QDialog):
-    def __init__(self, parent, rgb, masks, selected, *, reference=None, preview=False):
+    def __init__(self, parent, rgb, masks, selected, *, reference=None, preview=False, review=None):
         super().__init__(parent)
         self.setWindowTitle("KoiCut · 快速预览（非成稿）" if preview else "KoiCut · 同步对照")
         self.resize(1160, 760)
@@ -192,7 +241,7 @@ class CompareDialog(QDialog):
             row.addWidget(b)
         bottom = QHBoxLayout()
         layout.addLayout(bottom)
-        help_text = ("缩略结果仅供选参，细线和孔洞请按原尺寸复核。" if preview else
+        help_text = ("缩略试算可能改变填色。生成后可复核大块差异。" if preview else
                      "滚轮同步缩放 · 拖动画布平移 · 滑动模式可拖中线 · 按住空格看底图")
         bottom.addWidget(QLabel(help_text), 1)
         close = QPushButton("返回调参" if preview else "关闭")
@@ -202,10 +251,29 @@ class CompareDialog(QDialog):
         apply.setObjectName("action")
         apply.clicked.connect(self.accept)
         bottom.addWidget(apply)
+        if review is not None:
+            self.setWindowTitle(f"KoiCut · {review.key}试算与原尺寸复核 · 共 {review.total} 处，"
+                                f"可定位 {len(review.changes)} 处")
+            self.changes = review.changes
+            self.change_index = 0
+            self.locate = QPushButton("定位差异")
+            self.locate.setEnabled(bool(self.changes))
+            if not self.changes:
+                self.locate.setText("未发现大块填色变化")
+            self.locate.clicked.connect(self.next_change)
+            bottom.insertWidget(1, self.locate)
+            apply.hide()
         QShortcut("Ctrl+0", self, activated=self.view.fit)
         QShortcut("Ctrl+1", self, activated=self.original_size)
         for widget in self.findChildren(QWidget):
             widget.installEventFilter(self)
+
+    def next_change(self):
+        area, direction, x, y, w, h = self.changes[self.change_index]
+        self.view.centre = QPointF(x, y)
+        self.view.zoom(min(12., self.view.pane_width()/(2*w), self.view.height()/(2*h)))
+        self.locate.setText(f"{self.change_index+1}/{len(self.changes)} · {direction} · 下一处")
+        self.change_index = (self.change_index+1) % len(self.changes)
 
     def eventFilter(self, obj, event):
         if event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Space:
