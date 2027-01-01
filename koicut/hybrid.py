@@ -43,8 +43,11 @@ def _ink(response, limit, denoise, repair):
     return clean(selected, denoise)
 
 
-def mix(rgb, mode, detail, bias, repair, guide, stroke, denoise, preset, pitch, background, point, trace):
+def mix(rgb, mode, detail, bias, repair, guide, stroke, denoise, preset, pitch, background, point, trace,
+        *, priority=None):
     focus = attention(rgb, point)
+    if priority is not None:
+        np.maximum(focus, cv2.resize(priority, focus.shape[::-1]), out=focus)
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     if pitch:
         gray = cv2.blur(cv2.blur(gray, (2*pitch,)*2, anchor=(pitch-1,)*2), (2*pitch,)*2)

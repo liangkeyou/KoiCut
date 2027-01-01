@@ -10,9 +10,21 @@ The flower above the branch is still detached. The mockup on the right is a visu
 
 ## Run on Windows 10 / 11 x64
 
-**[Download KoiCut 2.0.0 for Windows x64](https://github.com/liangkeyou/KoiCut/releases/download/v2.0.0/KoiCut-2.0.0-Windows-x64.zip)** · [SHA-256 checksum](https://github.com/liangkeyou/KoiCut/releases/download/v2.0.0/KoiCut-2.0.0-Windows-x64.sha256) · [Changelog](CHANGELOG.md)
+**[Download KoiCut 2.1.0 for Windows x64](https://github.com/liangkeyou/KoiCut/releases/download/v2.1.0/KoiCut-2.1.0-Windows-x64.zip)** · [SHA-256 checksum](https://github.com/liangkeyou/KoiCut/releases/download/v2.1.0/KoiCut-2.1.0-Windows-x64.sha256) · [Changelog](CHANGELOG.md)
 
 Extract the entire ZIP to a new folder. Keep `KoiCut.exe` beside `_internal` and launch the executable. The portable build includes Python and all three models. Presets saved without a source continue to use the illustration converter.
+
+## Illustration controls in KoiCut 2.1.0
+
+Under **创作 → 来源 → 插画**, select a mode and press Ctrl+R. New installations use **智能分区**. It protects detail around drawn figures and simplifies fine background textures. Shift-click to set a focal point. Side profiles and small figures can be missed. For faint pencil sketches, try **PS 铅笔线稿** or the structural pass alone.
+
+**人物优先** and **背景优先** run the figure and background adjustments separately. Both include the same short paper joins as **仅优化纸片连接**, which retains the original line extraction and fills. Joins require repair, positive tracing distance, standard or strong cleanup, and zero manual stroke adjustment. Inspect remaining islands and narrow strokes before cutting.
+
+**智能分区 · beta.1** preserves the mixed illustration mode from 2.1.0-beta.1. The new version uses local strokes to reconnect larger pieces, emphasizes facial features and subject contours and reduces repetitive background texture.
+
+An amber message above the canvas flags complex light and shade in illustrations and photos. Compare bright and dark areas against the original to spot lost detail. Quick previews assess a smaller copy and can give a different warning. The message has no effect on conversion or export. Scans and finished cuts skip this check.
+
+**原版插画 · v2.0** restores the previous algorithm. Presets without this setting, scans and external PS line guides use the original pipeline. The library keeps its earlier defaults. Use `prepare(rgb, art_mode="mixed", denoise=2)` to opt in.
 
 ## Choose a photo converter
 

@@ -1,6 +1,6 @@
 """Built-in conversion algorithms, explicitly imported for portable builds."""
 from . import architecture, illustration, mixed, nature, people, portrait
-from .base import Converter, Draft, Options, SCHEMES, TECHNIQUES
+from .base import ART_MODES, Converter, Draft, Options, SCHEMES, TECHNIQUES
 
 
 DEFAULT_CONVERTER = "illustration"

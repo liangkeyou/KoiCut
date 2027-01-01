@@ -2,6 +2,7 @@
 import cv2
 import numpy as np
 
+from . import artblend, artcontour, artfigure, artlinks, artpaper, artprint, photo
 from .base import Draft, Options
 from ..continuity import Trace
 from ..denoise import clean, smooth
@@ -46,6 +47,20 @@ def convert(rgb: np.ndarray, guide: np.ndarray | None, options: Options) -> Draf
     if technique == "auto":
         technique = _automatic(rgb, pitch, guide is None and options.mode != "scan")
 
+    artwork = guide is None and options.mode != "scan"
+    spatial = artwork and options.art_mode in ("figure", "background", "mixed", "beta1")
+    base = rgb
+    study = artblend.Study(base, None, {})
+    if spatial:
+        photo.validate(guide, options)
+        if not pitch and options.denoise >= 2 and options.art_mode != "figure":
+            checkpoint(21, "检查斜向印刷网点")
+            if not artblend._is_line_art(rgb):
+                base = artprint.suppress(rgb)
+        study = artblend.study(base, options, pitch)
+        if base is not rgb:
+            study.metadata["descreened"] = True
+
     checkpoint(30, "提取笔迹与分区轮廓")
     cuts = zones = None
     if technique == "hybrid":
@@ -53,32 +68,61 @@ def convert(rgb: np.ndarray, guide: np.ndarray | None, options: Options) -> Draf
                 (len(options.point) != 2 or not all(0 <= v <= 1 for v in options.point))):
             raise ValueError("请检查背景简化程度和主体坐标。")
         lines, cuts, zones, masks = mix(
-            rgb, options.mode, options.detail, options.bias, options.repair, guide, options.stroke,
-            options.denoise, options.preset, pitch, options.background, options.point, trace)
+            study.image, options.mode, options.detail, options.bias, options.repair, guide, options.stroke,
+            options.denoise, options.preset, pitch, options.background, options.point, trace,
+            priority=study.priority)
     elif technique == "negative":
         lines, masks = carve(
-            rgb, options.mode, options.detail, options.bias, options.repair, guide, options.stroke,
+            study.image, options.mode, options.detail, options.bias, options.repair, guide, options.stroke,
             options.denoise, options.preset, pitch, trace)
     else:
-        lines, masks = _positive(rgb, guide, options, trace)
+        lines, masks = _positive(base, guide, options, trace, study.image)
 
-    return Draft(technique=technique, lines=lines, masks=masks, cuts=cuts, zones=zones,
-                 restored=trace.added, deferred=trace.deferred,
-                 metadata={"screen_pitch": pitch if technique != "positive" else 0})
+    draft = Draft(technique=technique, lines=lines, masks=masks, cuts=cuts, zones=zones,
+                  restored=trace.added, deferred=trace.deferred,
+                  uses_focus=spatial,
+                  metadata={"screen_pitch": pitch if technique != "positive" else 0, **study.metadata})
+    if (study.accents is not None and technique == "positive"
+            and options.denoise == 2 and not options.stroke):
+        draft.metadata["glints"] = artfigure.reopen_glints(
+            rgb, study.accents, draft, legacy=options.art_mode == "beta1")
+    if spatial and options.art_mode != "beta1":
+        emphasized = artcontour.refine(base, draft, study.priority, study.accents, options)
+        if emphasized:
+            draft.metadata["contour_px"] = emphasized
+    del study, base
+    if options.art_mode != "legacy" and artwork:
+        joins = artpaper.refine(rgb, draft, options)
+        if joins:
+            if options.art_mode != "beta1":
+                added = artlinks.refine(rgb, draft, options)
+                for key, pixels in added.items():
+                    joins[key] += pixels
+                draft.metadata["large_joins_px"] = added
+            draft.metadata["joins_px"] = joins
+        elif options.art_mode == "structure":
+            draft.metadata["art_note"] = "纸片连接暂停。请检查修补、追线跨度、净化和线宽。"
+    return draft
 
 
-def _positive(rgb, guide, options, trace):
+def _positive(rgb, guide, options, trace, adjusted):
     source = rgb if guide is None else guide
     line_mode = options.mode if guide is None else "scan"
     walls = extract(source, line_mode, options.detail, options.repair,
                     grain=options.denoise == 2 and guide is None)
     lines = walls
+    if adjusted is not rgb:
+        # A two-pixel change can close the entire skirt or sky. Keep original
+        # cell boundaries and pigment measurements, adjust only the pen marks.
+        checkpoint(38, "分离笔迹细节与大块填色")
+        lines = extract(adjusted, line_mode, options.detail, options.repair,
+                        grain=options.denoise == 2)
     if options.denoise == 3:
         # Heavy mode: reject texture that disappears at the coarser scale.
         filtered = smooth(source)
         coarse = extract(filtered, line_mode, options.detail, options.repair)
         support = cv2.dilate(coarse.astype(np.uint8), np.ones((5, 5), np.uint8))
-        lines = walls & (support != 0)
+        lines = lines & (support != 0)
     checkpoint(44, "净化碎点与追踪断线")
     lines = clean(lines, options.denoise)
     traced = trace.apply(lines, source)
@@ -96,7 +140,7 @@ def _positive(rgb, guide, options, trace):
     checkpoint(56, "生成黑白方案")
     variants = designs(rgb, walls, options.bias, options.preset,
                        stabilize=guide is None and options.mode != "scan")
-    if options.denoise:
+    if options.denoise or adjusted is not rgb:
         for key, mask in variants.items():
             checkpoint()
             variants[key] = clean((mask & ~walls) | lines, options.denoise, fill_only=True) | lines

@@ -50,6 +50,25 @@ def _corners(mask, gray, cuts, deferred, sign):
             yield yy, xx if sign == 1 else w-1-xx
 
 
+def isolated(mask, gray, cuts, deferred):
+    """Yield batches of corner proposals, independent of any newly added ink."""
+    # Read both orientations from the same image. Newly covered pixels
+    # must never be used to extend a stroke recursively.
+    pending = np.zeros_like(mask)
+    for sign in (1, -1):
+        for y, x in _corners(mask, gray, cuts, deferred, sign):
+            pending[y, x] = True
+    # Do not join neighbouring proposals across a thin white channel.
+    step = max(1, 750000//mask.shape[1])
+    for start in range(0, len(mask), step):
+        checkpoint()
+        y, x = np.nonzero(pending[start:start+step])
+        y += start
+        alone = ~(pending[y-1, x] | pending[y+1, x] | pending[y, x-1] | pending[y, x+1])
+        if alone.any():
+            yield y[alone], x[alone]
+
+
 def refine(rgb, draft, options):
     """Resolve corner-only sampling in each fill without changing shared lines."""
     if not options.repair or options.trace_limit < 1 or min(rgb.shape[:2]) < 8:
@@ -61,17 +80,5 @@ def refine(rgb, draft, options):
         if name == "自定义" and not options.bias:
             mask[:] = draft.masks["均衡"]
             continue
-        # Read both orientations from the same image. Newly covered pixels
-        # must never be used to extend a stroke recursively.
-        pending = np.zeros_like(mask)
-        for sign in (1, -1):
-            for y, x in _corners(mask, gray, cuts, draft.deferred, sign):
-                pending[y, x] = True
-        # Do not join neighbouring proposals across a thin white channel.
-        step = max(1, 750000//mask.shape[1])
-        for start in range(0, len(mask), step):
-            checkpoint()
-            y, x = np.nonzero(pending[start:start+step])
-            y += start
-            alone = ~(pending[y-1, x] | pending[y+1, x] | pending[y, x-1] | pending[y, x+1])
-            mask[y[alone], x[alone]] = True
+        for y, x in isolated(mask, gray, cuts, draft.deferred):
+            mask[y, x] = True

@@ -36,7 +36,10 @@ def smoke_test():
                 assert len(patch.params["regions"]) == 1
                 assert np.array_equal(photo.lines[84:], patch.lines[84:])
         work = prepare(sample()[::4, ::4].copy(), polarity="hybrid", denoise=2,
-                       preset="studio", smart_width=2)
+                       preset="studio", smart_width=2, art_mode="mixed")
+        assert work.params["art_mode"] == "mixed"
+        assert "均衡" in work.params["converter_info"]["joins_px"]
+        assert "均衡" in work.params["converter_info"]["large_joins_px"]
         overlay, data = work.check("均衡", 280, 0)
         mask = work.masks["均衡"]
         result = export_bundle(tmp, work.lines, work.masks, "均衡", overlay, data,

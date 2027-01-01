@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass
 import cv2
 import numpy as np
 
-from .converters import DEFAULT_CONVERTER, SCHEMES, TECHNIQUES, Draft, Options, get_converter
+from .converters import ART_MODES, DEFAULT_CONVERTER, SCHEMES, TECHNIQUES, Draft, Options, get_converter
 from .denoise import clean
 from .progress import checkpoint
 from .structure import analyze
@@ -58,6 +58,8 @@ def _finish(rgb, draft: Draft, options: Options, converter, external, smart_widt
     draft.validate(rgb.shape[:2], options)
     negative = draft.technique == "negative"
     params = asdict(options)
+    if converter != DEFAULT_CONVERTER:
+        del params["art_mode"]
     params.update(converter=converter, technique=draft.technique, negative=negative,
                   external=external, smart_width=smart_width)
     if draft.zones is not None:
@@ -91,11 +93,12 @@ def _finish(rgb, draft: Draft, options: Options, converter, external, smart_widt
 def prepare(rgb, mode="balanced", detail=50, bias=0, repair=True, guide=None,
             preset="classic", threshold=128, stroke=0, denoise=0, polarity="positive",
             background=55, point=None, trace_limit=10, smart_width=0, *,
-            converter=DEFAULT_CONVERTER):
+            converter=DEFAULT_CONVERTER, art_mode="legacy"):
     """Convert RGB pixels using a named algorithm, or inspect a finished mask.
 
     The keyword-only converter selects a source algorithm. Polarity specifies
-    the cutting technique within it. Existing calls default to illustration.
+    the cutting technique within it. Existing calls keep the v2.0 algorithm.
+    Use art_mode="mixed" for spatially adaptive illustration processing.
     """
     checkpoint(20, "分析明暗与图像纹理")
     if (not isinstance(rgb, np.ndarray) or rgb.dtype != np.uint8
@@ -115,12 +118,16 @@ def prepare(rgb, mode="balanced", detail=50, bias=0, repair=True, guide=None,
         raise ValueError("未知方案预设。")
     if polarity != "auto" and polarity not in TECHNIQUES:
         raise ValueError("未知刻制方式")
+    if not isinstance(art_mode, str) or art_mode not in ART_MODES:
+        raise ValueError("未知的插画处理方式。")
+    if converter != DEFAULT_CONVERTER and art_mode != "legacy":
+        raise ValueError("插画处理方式只适用于插画来源。")
     if not isinstance(stroke, int) or abs(stroke) > 5:
         raise ValueError("线宽调节应为 -5 至 +5 的整数。")
     if not isinstance(trace_limit, int) or not 0 <= trace_limit <= 24:
         raise ValueError("追线跨度应为 0 至 24 的整数。")
     options = Options(mode=mode, detail=detail, bias=bias, repair=repair, preset=preset,
                       stroke=stroke, denoise=denoise, polarity=polarity, background=background,
-                      point=point, trace_limit=trace_limit)
+                      point=point, trace_limit=trace_limit, art_mode=art_mode)
     draft = convert(rgb, guide, options)
     return _finish(rgb, draft, options, converter, guide is not None, smart_width)

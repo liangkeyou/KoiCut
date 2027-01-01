@@ -6,6 +6,14 @@ import numpy as np
 
 
 TECHNIQUES = {"positive": "阳刻", "negative": "阴刻", "hybrid": "阴阳混刻"}
+ART_MODES = {
+    "mixed": "智能分区 · 人物与背景",
+    "figure": "人物优先",
+    "background": "背景优先",
+    "structure": "仅优化纸片连接",
+    "beta1": "智能分区 · beta.1",
+    "legacy": "原版插画 · v2.0",
+}
 _CLASSIC = ("清透", "均衡", "浓墨")
 SCHEMES = {"classic": _CLASSIC, "studio": _CLASSIC + ("精雕", "强对比", "自定义")}
 
@@ -24,6 +32,7 @@ class Options:
     background: int
     point: tuple[float, float] | None
     trace_limit: int
+    art_mode: str = "legacy"
 
 
 @dataclass(slots=True, kw_only=True)

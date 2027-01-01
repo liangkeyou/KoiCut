@@ -4,7 +4,7 @@ from datetime import datetime
 
 import numpy as np
 
-from .converters import DEFAULT_CONVERTER, PHOTO_CATEGORIES
+from .converters import ART_MODES, DEFAULT_CONVERTER, PHOTO_CATEGORIES
 
 
 def source_name(params):
@@ -42,6 +42,8 @@ class Revision:
             p["mode"], p["mode"])
         text = (f"{source_name(p)} · {mode}提线，细节 {p['detail']}，留黑 {p['bias']:+}，线宽 {p['stroke']:+} px，"
                 f"智能 {p.get('smart_width', 0)}，追线 {p['trace_limit'] if p['repair'] else '关'}")
+        if p.get("art_mode") in ART_MODES:
+            text += f"，{ART_MODES[p['art_mode']]}"
         if "background" in p:
             text += f"，背景简化 {p['background']}%"
         info = p.get("converter_info", {})
